@@ -477,9 +477,19 @@ export type RDKitDepictionDetails = {
    */
   wedgeBonds: boolean;
   /**
-   * Force use of existing coordinates rather than generating new ones
+   * Force generation of new 2D coordinates. Ignored when biasTo3D is true.
    */
   forceCoords: boolean;
+  /**
+   * Generate a 2D depiction biased toward the distances in the molecule's first
+   * conformer (which must be marked as 3D), using RDKit GenerateDepictionMatching3DStructure.
+   * Requires an existing 3D conformer. Only the drawing copy is changed.
+   * This is a distance-based bias, not a projection or orientation constraint.
+   * Uses RDKit's depictor regardless of preferCoordgen. Takes precedence over
+   * forceCoords and useMolBlockWedging; wedges are regenerated for the new layout.
+   * @default false
+   */
+  biasTo3D: boolean;
   /**
    * Draw wavy bonds for double bonds with unspecified stereo
    */
@@ -490,7 +500,7 @@ export type RDKitDepictionDetails = {
   returnDrawCoords: boolean;
 };
 
-export type RDKitRxnDepictionDetails = RDKitDepictionDetails & {
+export type RDKitRxnDepictionDetails = Omit<RDKitDepictionDetails, 'biasTo3D'> & {
   highlightByReactant: boolean;
   highlightColorsReactants: DrawColour[];
 };

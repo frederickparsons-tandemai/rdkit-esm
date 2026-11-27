@@ -2,6 +2,9 @@
 
 ## [vX.X.X] Unreleased
 
+- Add `biasTo3D` to molecule drawing options, exposing RDKit's `GenerateDepictionMatching3DStructure` through `getSVG` and `getSVGWithDrawCoords` without changing the input 3D conformation. Includes the rebuilt WASM binary.
+- Correct the `forceCoords` documentation: it forces new 2D coordinates, rather than retaining existing coordinates.
+
 ## [v0.9.1]
 
 - Fix `initRDKit()` in plain Node (ESM): MinimalLib is now built as an ES module (`-s EXPORT_ES6=1`, `wasm/patches/0006`), so the bundled glue no longer calls an undefined `require` or reads `__dirname`

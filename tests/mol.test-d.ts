@@ -12,6 +12,9 @@ describe('Mol type definitions', () => {
     expectTypeOf({ returnDrawCoords: false }).not.toExtend<Parameters<Mol['getSVG']>[0]>();
     expectTypeOf({ returnDrawCoords: undefined }).not.toExtend<Parameters<Mol['getSVG']>[0]>();
     expectTypeOf({ width: 200 }).toExtend<Parameters<Mol['getSVG']>[0]>();
+    expectTypeOf({ biasTo3D: true }).toExtend<Parameters<Mol['getSVG']>[0]>();
+    expectTypeOf({ biasTo3D: true }).toExtend<Parameters<Mol['getSVGWithDrawCoords']>[0]>();
+    expectTypeOf({ biasTo3D: 'true' }).not.toExtend<Parameters<Mol['getSVG']>[0]>();
     expectTypeOf({ returnDrawCoords: true }).not.toExtend<
       Parameters<Mol['getSVGWithDrawCoords']>[0]
     >();

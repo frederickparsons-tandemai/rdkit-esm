@@ -1,0 +1,62 @@
+diff --git a/Code/MinimalLib/common.h b/Code/MinimalLib/common.h
+--- a/Code/MinimalLib/common.h
++++ b/Code/MinimalLib/common.h
+@@ -547,6 +547,7 @@
+   if (!problems.empty()) {
+     return problems;
+   }
++  GET_JSON_VALUE(doc, molDrawingDetails, biasTo3D, bool)
+   bool haveAtomMultiColors;
+   problems = parse_highlight_multi_colors(doc, molDrawingDetails.atomMultiMap,
+                                           "highlightAtomMultipleColors",
+diff --git a/Code/MinimalLib/common_defs.h b/Code/MinimalLib/common_defs.h
+--- a/Code/MinimalLib/common_defs.h
++++ b/Code/MinimalLib/common_defs.h
+@@ -11,6 +11,9 @@
+ #include <GraphMol/MolDraw2D/MolDraw2DHelpers.h>
+ #include <GraphMol/MolDraw2D/MolDraw2DUtils.h>
+ #include <GraphMol/Chirality.h>
++#include <GraphMol/Conformer.h>
++#include <GraphMol/Depictor/RDDepictor.h>
++#include <GraphMol/MolOps.h>
+ #include <boost/json.hpp>
+ #include <string>
+ #include <vector>
+@@ -43,4 +46,5 @@
+ struct MolDrawingDetails : public DrawingDetails {
++  bool biasTo3D = false;
+   std::map<int, DrawColour> atomMap;
+   std::map<int, DrawColour> bondMap;
+   std::map<int, std::vector<DrawColour>> atomMultiMap;
+@@ -92,15 +96,29 @@
+         return problems;
+       }
+     }
++    if (molDrawingDetails.biasTo3D &&
++        (!mol.getNumConformers() || !mol.getConformer().is3D())) {
++      return "biasTo3D requires an existing 3D conformer";
++    }
+     initDrawer(molDrawingDetails);
+     const ROMol *molPtr = &mol;
+     std::unique_ptr<RWMol> drawnMol;
+     bool haveMultiMap = (!molDrawingDetails.atomMultiMap.empty() ||
+                          !molDrawingDetails.bondMultiMap.empty());
+-    if (molDrawingDetails.useMolBlockWedging || haveMultiMap) {
++    if (molDrawingDetails.useMolBlockWedging || haveMultiMap ||
++        molDrawingDetails.biasTo3D) {
+       drawnMol.reset(new RWMol(mol));
+       molPtr = static_cast<ROMol *>(drawnMol.get());
+-      if (molDrawingDetails.useMolBlockWedging) {
++      if (molDrawingDetails.biasTo3D) {
++        // Use the original conformer as the reference, modifying only the copy.
++        RDDepict::generateDepictionMatching3DStructure(*drawnMol, mol, -1,
++                                                       nullptr, false, true);
++        // Old wedges describe the old geometry. Recompute them from stereo tags.
++        MolOps::clearSingleBondDirFlags(*drawnMol, true);
++        Chirality::clearMolBlockWedgingInfo(*drawnMol);
++        molDrawingDetails.forceCoords = false;
++        drawer().drawOptions().useMolBlockWedging = false;
++      } else if (molDrawingDetails.useMolBlockWedging) {
+         Chirality::reapplyMolBlockWedging(*drawnMol);
+         drawer().drawOptions().useMolBlockWedging = false;
+       }

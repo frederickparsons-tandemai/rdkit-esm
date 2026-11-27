@@ -1,6 +1,6 @@
 # Building `RDKit_minimal.wasm`
 
-`MinimalLib/dist/RDKit_minimal.{js,wasm}` is RDKit's official MinimalLib build plus a small set of extra C++ functions for force fields and conformer generation (`run_forcefield`, `generate_conformers`). This folder contains everything needed to rebuild it from a pinned RDKit commit with RDKit's own Docker build.
+`MinimalLib/dist/RDKit_minimal.{js,wasm}` is RDKit's official MinimalLib build plus a small set of extra C++ functions for force fields and conformer generation (`run_forcefield`, `generate_conformers`), plus the `biasTo3D` molecule drawing option. This folder contains everything needed to rebuild it from a pinned RDKit commit with RDKit's own Docker build.
 
 You only need this when upgrading RDKit or changing the extras. Day-to-day work (`pnpm test`, `pnpm build`) uses the committed files in `MinimalLib/dist/`.
 
@@ -122,6 +122,7 @@ Artifacts end up in `Code/MinimalLib/build/` of that tree.
 | `0004-drop-default-ring-templates.patch` | Leaves out RDKit's default ring system templates (`Depictor/TemplateSmarts.h`, ~465 kB of data). They are only read by RDKit's own depictor when `useRingTemplates` is set, which MinimalLib never does; CoordGen (`useCoordGen`) returns before that code and uses its own templates, from which RDKit's set was derived.                                                                                                                                                                      |
 | `0005-drop-npm-publish-check.patch`      | Removes the `rdkit_test` service from `docker/docker_compose_build_minimallib.yml`. Since RDKit 2026.09.2 it runs `npm pack` and `npm publish --dry-run` on the build output, which fails for any RDKit version already on npm, i.e. every release tag. We don't publish RDKit's package, and RDKit's `tests.js` still runs in `03_build.Dockerfile`.                                                                                                                                           |
 | `0006-export-es6.patch`                  | Adds `-s EXPORT_ES6=1` so `RDKit_minimal.js` is an ES module (`export default initRDKitModule`). The CommonJS glue called `require` and read `__dirname` in Node, which fail once it is bundled into this ESM package; the ES6 glue creates its own `require` with `createRequire(import.meta.url)`. RDKit's version step and `tests.js` load the glue with `require()`, so they now take `.default` (Node ≥ 22.12 loads an ES module with `require()` as long as it has no top-level `await`). |
+| `0007-bias-3d-depiction.patch`           | Adds `biasTo3D` to molecule drawing details. Calls `generateDepictionMatching3DStructure` on the drawing copy, preserves the input conformer, and regenerates wedges for the new 2D layout.                                                                                                                                                                                                                                                                                                     |
 
 ### How the extras are wired in
 
@@ -169,6 +170,7 @@ wasm/
     0004-drop-default-ring-templates.patch
     0005-drop-npm-publish-check.patch
     0006-export-es6.patch
+    0007-bias-3d-depiction.patch
   scripts/build-wasm.sh     # build script
   .cache/                   # downloaded RDKit tarballs (gitignored)
 ```

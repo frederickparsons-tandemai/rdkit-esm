@@ -51,6 +51,32 @@ if (mol) {
 }
 ```
 
+### Drawing from a 3D conformation
+
+Pass `biasTo3D: true` to generate a readable 2D drawing biased toward a molecule's
+existing 3D conformation, for example a ligand extracted from a crystal structure:
+
+```ts
+using ligand = rdkit.getMol(ligandMolblock, { throwOnError: true });
+const svg = ligand.getSVG({ biasTo3D: true, width: 600, height: 400 });
+
+// For interaction diagrams: atom positions come from that same drawing.
+const drawing = ligand.getSVGWithDrawCoords({ biasTo3D: true });
+// drawing.svg; drawing.drawCoords[atomIndex] = [x, y] in SVG pixels
+```
+
+This calls RDKit's `GenerateDepictionMatching3DStructure` on a temporary copy,
+using the molecule's first conformer as its reference. It leaves the original
+3D coordinates, atom ordering and stereochemistry intact. It throws if the
+first conformer is missing or is not marked as 3D; SMILES alone is insufficient.
+
+The bias uses interatomic distances. It is **not a direct 3D projection**, does
+not preserve the pocket's viewing angle, and does not guarantee a shared layout
+for different analogs. It uses RDKit's depictor regardless of `preferCoordgen`.
+`biasTo3D` takes precedence over `forceCoords` and `useMolBlockWedging`, so the
+new layout is retained and bond wedges are regenerated from stereochemistry.
+Omitting the option, or setting it to `false`, preserves existing behavior.
+
 ### Important note about code bundling
 
 If your application deployment involves a build step, the bundler requires a hint about
