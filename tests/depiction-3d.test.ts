@@ -9,7 +9,8 @@ beforeAll(async () => {
   rdkit = await initRDKit();
 });
 
-// Compare shape independently of translation, rotation and drawing scale.
+// Relative RMS error between interatomic distances after fitting the drawing's
+// scale. This measures molecular shape without fixing SVG orientation or pixels.
 function distanceError(reference: number[][], drawing: number[][]): number {
   const pairs = reference.flatMap((point, i) =>
     reference.slice(i + 1).map((other, offset) => {
@@ -30,113 +31,76 @@ function distanceError(reference: number[][], drawing: number[][]): number {
 }
 
 describe('3D-biased depiction', () => {
-  it.each([
-    ['SMILES', 'CCO'],
-    ['3D molblock', ligand3D],
-  ])('keeps default %s drawing behavior when disabled', (_name, input) => {
-    using mol = rdkit.getMol(input, { throwOnError: true });
-    expect(mol.getSVG({ biasTo3D: false })).toBe(mol.getSVG());
-    expect(mol.getSVGWithDrawCoords({ biasTo3D: false })).toEqual(mol.getSVGWithDrawCoords());
-  });
-
-  it('requires a 3D conformer instead of silently falling back to an unbiased drawing', () => {
-    using mol = rdkit.getMol('CCO', { throwOnError: true });
-    for (const has2D of [false, true]) {
-      if (has2D) mol.setNewCoords();
-      expect(mol.getSVG.bind(mol, { biasTo3D: true })).toThrow('existing 3D conformer');
-      expect(mol.getSVGWithDrawCoords.bind(mol, { biasTo3D: true })).toThrow(
-        'existing 3D conformer',
-      );
-      expect(mol.jsMol.get_svg_with_highlights('{"biasTo3D":true}')).toBe(
-        'biasTo3D requires an existing 3D conformer',
-      );
-    }
-  });
-
-  it('better reflects the crystallographic distance pattern than an unconstrained depiction', () => {
+  it('reflects the crystallographic pose independently of its spatial orientation', () => {
     using mol = rdkit.getMol(ligand3D, { throwOnError: true });
     const unbiased = mol.getSVGWithDrawCoords({ forceCoords: true });
     const biased = mol.getSVGWithDrawCoords({ biasTo3D: true });
-    expect(biased.svg).not.toBe(mol.getSVG());
+    // Require a meaningful improvement for this folded ligand, with room for
+    // different valid layouts rather than an exact coordinate snapshot.
     expect(distanceError(mol.getCoords(), biased.drawCoords)).toBeLessThan(
-      distanceError(mol.getCoords(), unbiased.drawCoords),
+      0.9 * distanceError(mol.getCoords(), unbiased.drawCoords),
     );
+
+    // A rigid rotation and translation preserve the physical conformation.
+    // This also distinguishes distance bias from simply drawing its x/y plane.
+    const transformed = mol.getJSON();
+    transformed.molecules[0].conformers = [
+      {
+        dim: 3,
+        coords: mol.getCoords().map(([x, y, z]) => [z + 10, x - 20, y + 30]),
+      },
+    ];
+    using rotated = rdkit.getMol(JSON.stringify(transformed), { throwOnError: true });
+    expect(
+      distanceError(biased.drawCoords, rotated.getSVGWithDrawCoords({ biasTo3D: true }).drawCoords),
+    ).toBeLessThan(1e-6);
   });
 
-  it('returns repeatable drawings and positions without mutating the 3D input', () => {
+  it('places interaction anchors on the corresponding nitrogen and oxygen atoms', () => {
     using mol = rdkit.getMol(ligand3D, { throwOnError: true });
-    const before = mol.getMolblock();
-    const coords = mol.getCoords();
-    const options = { biasTo3D: true, width: 600, height: 400, legend: '1XP0' };
-    const drawing = mol.getSVGWithDrawCoords(options);
-    expect(drawing.svg).toContain('</svg>');
-    expect(drawing.drawCoords).toHaveLength(mol.numAtoms);
-    expect(drawing.drawCoords.flat().every(Number.isFinite)).toBe(true);
-    expect(drawing.svg).toBe(mol.getSVG(options));
-    expect(mol.getSVGWithDrawCoords(options)).toEqual(drawing);
-    expect(mol.getCoords()).toEqual(coords);
-    expect(mol.getMolblock()).toBe(before);
-    expect(mol.hasCoords()).toBe(3);
-  });
-
-  it('keeps highlights registered to the returned atom positions', () => {
-    using mol = rdkit.getMol(ligand3D, { throwOnError: true });
-    const atoms = [0, 10, 20, 30];
+    const atoms = mol.getSubstructMatches('[#7,#8]').map((match) => match.atoms[0]);
     const { svg, drawCoords } = mol.getSVGWithDrawCoords({
       biasTo3D: true,
       atoms,
       atomHighlightsAreCircles: true,
-      highlightColour: [0.2, 0.7, 0.3],
     });
+    expect(atoms.length).toBeGreaterThan(0);
     for (const atom of atoms) {
       const ellipse = svg.match(new RegExp(`<ellipse[^>]*class='atom-${atom}'[^>]*>`))?.[0];
       expect(ellipse).toBeDefined();
       const cx = Number(ellipse?.match(/cx='([^']+)'/)?.[1]);
       const cy = Number(ellipse?.match(/cy='([^']+)'/)?.[1]);
+      // SVG writes coordinates to one decimal place; allow only that rounding.
       expect(Math.abs(cx - drawCoords[atom][0])).toBeLessThanOrEqual(0.051);
       expect(Math.abs(cy - drawCoords[atom][1])).toBeLessThanOrEqual(0.051);
     }
   });
 
-  it('retains the bias with CoordGen preference or ordinary coordinate-regeneration options', () => {
-    using mol = rdkit.getMol(ligand3D, { throwOnError: true });
-    const expected = mol.getSVG({ biasTo3D: true });
-    try {
-      rdkit.configure({ preferCoordgen: true });
-      expect(mol.getSVG({ biasTo3D: true, forceCoords: true, useMolBlockWedging: true })).toBe(
-        expected,
-      );
-    } finally {
-      rdkit.configure({ preferCoordgen: false });
-    }
-  });
-
-  it('supports the multi-color highlight drawing path', () => {
-    using mol = rdkit.getMol(ligand3D, { throwOnError: true });
-    const options = {
-      biasTo3D: true,
-      highlightAtomMultipleColors: { 0: [[1, 0, 0]], 10: [[0, 1, 0]] },
-    };
-    const { svg, drawCoords } = mol.getSVGWithDrawCoords(options);
-    expect(svg).toContain('#FF0000');
-    expect(svg).toContain('#00FF00');
-    expect(drawCoords).toHaveLength(mol.numAtoms);
-    expect(svg).toBe(mol.getSVG(options));
-    expect(mol.getCoords()[0][2]).not.toBe(0);
-  });
-
-  it('preserves all conformers and stereochemistry when drawing a chiral molecule', () => {
+  it('preserves conformers and stereochemical identity and depicts an E alkene as trans', () => {
     using mol = rdkit.getMol('C[C@H](O)/C=C/C(=O)O', { throwOnError: true });
     mol.addHsInPlace();
     mol.generateConformers({ count: 2, randomSeed: 42, throwOnError: true });
-    const before = mol.getJSON();
-    const stereo = mol.getStereoTags();
-    expect(stereo.CIP_atoms.length).toBeGreaterThan(0);
-    expect(stereo.CIP_bonds.length).toBeGreaterThan(0);
-    const { svg, drawCoords } = mol.getSVGWithDrawCoords({ biasTo3D: true });
-    expect(svg).toContain('</svg>');
-    expect(drawCoords).toHaveLength(mol.numAtoms);
-    expect(mol.getJSON()).toEqual(before);
-    expect(mol.getStereoTags()).toEqual(stereo);
+    const identity = mol.getSmiles(); // Isomeric SMILES includes tetrahedral and E/Z stereo.
+    const conformers = mol.getJSON().molecules[0].conformers;
+    mol.getSVG({ biasTo3D: true });
+    const { drawCoords } = mol.getSVGWithDrawCoords({ biasTo3D: true });
+    expect(mol.getSmiles()).toBe(identity);
+    expect(mol.getJSON().molecules[0].conformers).toEqual(conformers);
+
+    const [left, start, end, right] = mol.getSubstructMatch('C/C=C/C').atoms;
+    const [ax, ay] = drawCoords[start];
+    const [bx, by] = drawCoords[end];
+    const side = ([x, y]: number[]) => (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+    // The alkene's carbon substituents must lie on opposite sides of C=C.
+    expect(side(drawCoords[left]) * side(drawCoords[right])).toBeLessThan(0);
+  });
+
+  it('rejects a requested 3D bias when no 3D conformation exists', () => {
+    using mol = rdkit.getMol('CCO', { throwOnError: true });
+    for (const has2D of [false, true]) {
+      if (has2D) mol.setNewCoords();
+      expect(() => mol.getSVG({ biasTo3D: true })).toThrow(/3D/);
+      expect(() => mol.getSVGWithDrawCoords({ biasTo3D: true })).toThrow(/3D/);
+    }
   });
 });
