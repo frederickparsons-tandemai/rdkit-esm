@@ -1,0 +1,197 @@
+diff --git a/Code/GraphMol/MolDraw2D/DrawMol.cpp b/Code/GraphMol/MolDraw2D/DrawMol.cpp
+--- a/Code/GraphMol/MolDraw2D/DrawMol.cpp
++++ b/Code/GraphMol/MolDraw2D/DrawMol.cpp
+@@ -322,6 +322,113 @@
+   }
+   adjustBondsOnSolidWedgeEnds();
+   smoothBondJoins();
++  bool bridgeGaps = false;
++  if (drawMol_->getPropIfPresent("_depictRepairDrawing", bridgeGaps) &&
++      bridgeGaps) {
++    separateBridgeCrossings();
++  }
++}
++
++// A bridged cage may be clearer with a conventional crossing than a flattened
++// ring. Split a plain single bond at that crossing, without painting over the
++// background or changing atom positions, stereobonds or molecular connectivity.
++void DrawMol::separateBridgeCrossings() {
++  const auto &rings = drawMol_->getRingInfo()->bondRings();
++  std::vector<bool> bridged(drawMol_->getNumBonds(), false);
++  std::vector<std::vector<int>> bridges;
++  for (size_t i = 0; i < rings.size(); ++i) {
++    for (size_t j = 0; j < i; ++j) {
++      const auto shared =
++          std::count_if(rings[i].begin(), rings[i].end(), [&](auto bond) {
++            return std::find(rings[j].begin(), rings[j].end(), bond) !=
++                   rings[j].end();
++          });
++      // Fused rings share one bond; a bridge shares a path of two or more.
++      if (shared > 1) {
++        auto bridge = rings[i];
++        bridge.insert(bridge.end(), rings[j].begin(), rings[j].end());
++        bridges.push_back(std::move(bridge));
++        for (auto bond : rings[i]) bridged[bond] = true;
++        for (auto bond : rings[j]) bridged[bond] = true;
++      }
++    }
++  }
++  const auto cross = [](const Point2D &a, const Point2D &b) {
++    return a.x * b.y - a.y * b.x;
++  };
++  const auto plainBond = [&](unsigned int index) {
++    const auto bond = drawMol_->getBondWithIdx(index);
++    if (bond->getBondType() != Bond::SINGLE ||
++        bond->getBondDir() != Bond::NONE || bond->hasQuery())
++      return false;
++    bool found = false;
++    for (const auto &shape : bonds_) {
++      if (shape->bond_ != static_cast<int>(index)) continue;
++      const auto line = dynamic_cast<const DrawShapeSimpleLine *>(shape.get());
++      if (!line || !line->dashPattern_.empty()) return false;
++      found = true;
++    }
++    return found;
++  };
++  for (unsigned int i = 0; i < bridged.size(); ++i) {
++    if (!bridged[i]) continue;
++    const auto a = drawMol_->getBondWithIdx(i);
++    for (unsigned int j = 0; j < i; ++j) {
++      if (!bridged[j] ||
++          !std::any_of(bridges.begin(), bridges.end(), [&](const auto &bridge) {
++            return std::find(bridge.begin(), bridge.end(), i) != bridge.end() &&
++                   std::find(bridge.begin(), bridge.end(), j) != bridge.end();
++          }))
++        continue;
++      const auto b = drawMol_->getBondWithIdx(j);
++      if (a->getBeginAtomIdx() == b->getBeginAtomIdx() ||
++          a->getBeginAtomIdx() == b->getEndAtomIdx() ||
++          a->getEndAtomIdx() == b->getBeginAtomIdx() ||
++          a->getEndAtomIdx() == b->getEndAtomIdx())
++        continue;
++      const auto p = atCds_[a->getBeginAtomIdx()];
++      const auto q = atCds_[b->getBeginAtomIdx()];
++      const auto u = atCds_[a->getEndAtomIdx()] - p;
++      const auto v = atCds_[b->getEndAtomIdx()] - q;
++      const auto determinant = cross(u, v);
++      if (std::abs(determinant) < 1e-8) continue;
++      const auto t = cross(q - p, v) / determinant;
++      const auto s = cross(q - p, u) / determinant;
++      // Crossings close to atoms need coordinate repair, not a drawing gap.
++      if (t <= 0.12 || t >= 0.88 || s <= 0.12 || s >= 0.88) continue;
++      const int under = plainBond(i) ? i : plainBond(j) ? j : -1;
++      if (under < 0) continue;
++      const auto intersection = p + u * t;
++      const auto sine = std::abs(determinant) / (u.length() * v.length());
++      const auto halfGap = meanBondLength_ * std::min(0.2, 0.1 / sine);
++      std::vector<std::unique_ptr<DrawShape>> separated;
++      for (auto &shape : bonds_) {
++        if (shape->bond_ != under) {
++          separated.push_back(std::move(shape));
++          continue;
++        }
++        const auto line = static_cast<const DrawShapeSimpleLine *>(shape.get());
++        const auto start = line->points_[0];
++        const auto direction = line->points_[1] - start;
++        const auto length = direction.length();
++        if (length < 1e-8) continue;
++        const auto center =
++            (intersection - start).dotProduct(direction) / (length * length);
++        const auto left = std::clamp(center - halfGap / length, 0.0, 1.0);
++        const auto right = std::clamp(center + halfGap / length, 0.0, 1.0);
++        for (const auto interval :
++             {std::make_pair(0.0, left), std::make_pair(right, 1.0)}) {
++          if (interval.second - interval.first < 1e-8) continue;
++          separated.push_back(std::make_unique<DrawShapeSimpleLine>(
++              std::vector<Point2D>{start + direction * interval.first,
++                                   start + direction * interval.second},
++              line->lineWidth_, line->scaleLineWidth_, line->lineColour_,
++              line->atom1_, line->atom2_, line->bond_, line->dashPattern_));
++        }
++      }
++      bonds_ = std::move(separated);
++    }
++  }
+ }
+
+ // ****************************************************************************
+@@ -969,12 +1076,19 @@
+
+ namespace {
+ bool doesLabelClashWithBonds(
+-    AtomSymbol &atsym1, const std::vector<std::unique_ptr<DrawShape>> &bonds) {
++    AtomSymbol &atsym1, const std::vector<std::unique_ptr<DrawShape>> &bonds,
++    double padding = 0.0) {
+   for (auto &rect1 : atsym1.rects_) {
+     auto oldTrans = rect1->trans_;
+     rect1->trans_ += atsym1.cds_;
+     for (const auto &bond : bonds) {
+-      bool res = bond->doesRectClash(*rect1, 0.0);
++      // Incident bonds are already trimmed to the atomic symbol. Extra
++      // breathing room is only needed against unrelated strokes.
++      const auto gap =
++          bond->atom1_ == atsym1.atIdx_ || bond->atom2_ == atsym1.atIdx_
++              ? 0.0
++              : padding;
++      bool res = bond->doesRectClash(*rect1, gap);
+       if (res) {
+         rect1->trans_ = oldTrans;
+         return true;
+@@ -1000,7 +1114,8 @@
+
+ bool orientAtomLabel(int atIdx,
+                      const std::vector<std::unique_ptr<AtomSymbol>> &atomLabels,
+-                     const std::vector<std::unique_ptr<DrawShape>> &bonds) {
++                     const std::vector<std::unique_ptr<DrawShape>> &bonds,
++                     double padding = 0.0) {
+   // Prefer the opposite to what it was already, as a starter.
+   const static std::vector<std::vector<OrientType>> newOrients{
+       {OrientType::S, OrientType::E, OrientType::W},
+@@ -1035,7 +1150,7 @@
+     atomLabels[atIdx]->orient_ = orient1;
+     atomLabels[atIdx]->recalculateRects();
+     if (!doesLabelClashWithLabels(atIdx, atomLabels) &&
+-        !doesLabelClashWithBonds(*atomLabels[atIdx], bonds)) {
++        !doesLabelClashWithBonds(*atomLabels[atIdx], bonds, padding)) {
+       ok = true;
+       break;
+     }
+@@ -1052,6 +1167,27 @@
+
+ // ****************************************************************************
+ void DrawMol::resolveAtomSymbolClashes() {
++  bool repairDrawing = false;
++  drawMol_->getPropIfPresent("_depictRepairDrawing", repairDrawing);
++  if (repairDrawing) {
++    // RDKit's usual pass only starts from label-label overlaps. An implicit H
++    // can also land on an unrelated bond even when all atom centers are clear.
++    // Reuse the existing orientation search without moving the chemical atom.
++    const auto padding = 0.05 * meanBondLength_;
++    for (unsigned int i = 0; i < atomLabels_.size(); ++i) {
++      if (atomLabels_[i] && atomLabels_[i]->rects_.size() > 1 &&
++          doesLabelClashWithBonds(*atomLabels_[i], bonds_, padding)) {
++        const bool changed = orientAtomLabel(i, atomLabels_, bonds_, padding);
++        // The original helper restores orientation but leaves trial rectangles
++        // when no alternative works. Keep the symbol geometry consistent.
++        atomLabels_[i]->recalculateRects();
++        if (changed) {
++          bonds_.clear();
++          extractBonds();
++        }
++      }
++    }
++  }
+   for (auto at1 : drawMol_->atoms()) {
+     const auto atIdx1 = at1->getIdx();
+     for (auto at2 : drawMol_->atoms()) {
+diff --git a/Code/GraphMol/MolDraw2D/DrawMol.h b/Code/GraphMol/MolDraw2D/DrawMol.h
+--- a/Code/GraphMol/MolDraw2D/DrawMol.h
++++ b/Code/GraphMol/MolDraw2D/DrawMol.h
+@@ -108,6 +108,7 @@
+   void extractAtomCoords();
+   void extractAtomSymbols();
+   void extractBonds();
++  void separateBridgeCrossings();
+   virtual void extractHighlights(double scale);
+   void extractRegions();
+   void extractAttachments();

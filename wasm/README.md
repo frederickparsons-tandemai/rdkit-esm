@@ -1,6 +1,6 @@
 # Building `RDKit_minimal.wasm`
 
-`MinimalLib/dist/RDKit_minimal.{js,wasm}` is RDKit's official MinimalLib build plus a small set of extra C++ functions for force fields and conformer generation (`run_forcefield`, `generate_conformers`), plus the `biasTo3D` molecule drawing option. This folder contains everything needed to rebuild it from a pinned RDKit commit with RDKit's own Docker build.
+`MinimalLib/dist/RDKit_minimal.{js,wasm}` is RDKit's official MinimalLib build plus a small set of extra C++ functions for force fields and conformer generation (`run_forcefield`, `generate_conformers`), the `biasTo3D` molecule drawing option, and explicit `atomMap` correspondence for constrained 2D depiction. This folder contains everything needed to rebuild it from a pinned RDKit commit with RDKit's own Docker build.
 
 You only need this when upgrading RDKit or changing the extras. Day-to-day work (`pnpm test`, `pnpm build`) uses the committed files in `MinimalLib/dist/`.
 
@@ -83,7 +83,7 @@ git apply --reject "$PATCH"   # applies what it can; fix any *.rej hunks by hand
 git diff -- Code/MinimalLib/CMakeLists.txt Code/MinimalLib/minilib.h Code/MinimalLib/jswrapper.cpp > "$PATCH"
 ```
 
-When rebasing a later patch whose files an earlier one also touches, apply and commit the earlier patches before this step. The current patches touch separate files, so each applies on its own.
+When rebasing a later patch whose files an earlier one also touches, apply and commit the earlier patches before this step. Apply the complete series in name order when checking a build.
 
 Keep `forcefield.cpp` out of `0001`: it lives in `extras/` and the script copies it in separately.
 
@@ -119,10 +119,56 @@ Artifacts end up in `Code/MinimalLib/build/` of that tree.
 | `0001-minilib-forcefield-extras.patch`   | Wires in the force-field and conformer extras (below).                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `0002-drop-etkdgv4-torsion-tables.patch` | Leaves out the ETKDGv4 Gaussian torsion tables (`CrystalFF/torsionData/gaussTorsionPreferences_v4*.h`). Their brace-initialized globals compile to ~690 kB of startup code, and only ETKDGv3 is exposed. Requesting v4 built-in parameters throws instead of silently embedding without torsion terms. Remove this patch if v4 is ever exposed.                                                                                                                                                 |
 | `0003-inline-header-string-tables.patch` | Makes the string tables in `SubstanceGroup.h` and `QueryOps.h` `inline const`. As plain `const` namespace-scope globals in a header, every RDKit source file that includes `ROMol.h` got its own copy and startup initializer (157 copies, ~600 kB of code). No behavior change; a candidate for upstreaming.                                                                                                                                                                                   |
-| `0004-drop-default-ring-templates.patch` | Leaves out RDKit's default ring system templates (`Depictor/TemplateSmarts.h`, ~465 kB of data). They are only read by RDKit's own depictor when `useRingTemplates` is set, which MinimalLib never does; CoordGen (`useCoordGen`) returns before that code and uses its own templates, from which RDKit's set was derived.                                                                                                                                                                      |
 | `0005-drop-npm-publish-check.patch`      | Removes the `rdkit_test` service from `docker/docker_compose_build_minimallib.yml`. Since RDKit 2026.09.2 it runs `npm pack` and `npm publish --dry-run` on the build output, which fails for any RDKit version already on npm, i.e. every release tag. We don't publish RDKit's package, and RDKit's `tests.js` still runs in `03_build.Dockerfile`.                                                                                                                                           |
 | `0006-export-es6.patch`                  | Adds `-s EXPORT_ES6=1` so `RDKit_minimal.js` is an ES module (`export default initRDKitModule`). The CommonJS glue called `require` and read `__dirname` in Node, which fail once it is bundled into this ESM package; the ES6 glue creates its own `require` with `createRequire(import.meta.url)`. RDKit's version step and `tests.js` load the glue with `require()`, so they now take `.default` (Node ≥ 22.12 loads an ES module with `require()` as long as it has no top-level `await`). |
-| `0007-bias-3d-depiction.patch`           | Adds `biasTo3D` to molecule drawing details. Calls `generateDepictionMatching3DStructure` on the drawing copy, preserves the input conformer, and regenerates wedges for the new 2D layout.                                                                                                                                                                                                                                                                                                     |
+| `0007-bias-3d-depiction.patch`           | Adds `biasTo3D` to molecule drawing details. Boolean `true` uses `generateDepictionMatching3DStructure`; an object uses `compute2DCoordsMimicDistMat` with tunable heavy-atom distances and FLEV sampling defaults. Both modify only a drawing copy and regenerate wedges from stereochemistry.                                                                                                                                                                                                 |
+
+The final two patches extend depiction rather than the force-field extras:
+
+| Patch                                        | What it does                                                                                      |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `0008-mimic-distance-collision-repair.patch` | Adds deterministic local and broader collision repair to distance-biased coordinates.             |
+| `0009-depiction-drawing-repair.patch`        | Adds transparent bridged-ring crossing gaps and clears attached atom labels from unrelated bonds. |
+| `0010-explicit-depiction-atom-map.patch`     | Exposes RDKit's explicit constrained-depiction atom mapping, including caller-resolved symmetric correspondences. |
+
+### Native collision repair for distance-biased drawings
+
+`0008-mimic-distance-collision-repair.patch` adds an opt-in native parameter to
+`compute2DCoordsMimicDistMat`. Object-mode `biasTo3D` enables it by default through
+`0007`; `repairCollisions: false` and the legacy boolean path keep their original
+behavior. Repair has two stages:
+
+1. Open terminal and non-ring path angles. If simultaneous expansion creates a
+   new clash, try individual 5, 10 or 15 degree openings. Accept only fewer clashes,
+   no increase in atom overlaps or bond crossings, preserved alkene stereo, and
+   at most 15% relative RMS change in heavy-atom pair distances. Bonds and ring
+   geometry remain fixed in this local stage.
+2. Only for unresolved fragments, run the same seeded bond-flip sampler with
+   collision count ahead of its distance/density score. If needed, try RDKit ring
+   templates, standard RDKit coordinates and CoordGen coordinates. Among equally
+   clear candidates, the requested distance bias decides. Reject alkene stereo
+   reversals and rigidly align the result to the sampled frame. Ring embeddings
+   can change, so the local 15% bound does not apply to this fallback.
+
+Already clear fragments are unchanged. Ordinary unbiased depiction retains its
+original behavior. Restoring RDKit's default ring templates removes the former
+`0004` size optimization; those templates are now used by the fallback.
+
+`0009-depiction-drawing-repair.patch` splits plain single-bond drawing primitives at
+conventional bridged-ring crossings. Two cycles must share a path of at least
+two bonds, both crossing bonds must belong to that bridge, and the crossing must
+be away from atoms. Stereobonds, atom positions and connectivity are untouched.
+The gaps are transparent rather than white overlays, so SVG and canvas drawings
+work on any background. Only the temporary drawing copy opts in through `0007`.
+
+The same patch extends RDKit's label-orientation search to glyphs that clash with
+unrelated bond strokes, including implicit H labels. It reserves 5% of a bond
+length around unrelated strokes and rebuilds the bond endpoints after moving a
+label. Atoms, connectivity and source coordinates remain fixed.
+
+No PDB IDs or scaffold-specific coordinates enter these algorithms. Only the
+temporary drawing copy is changed. This is a deterministic finite search, not a
+proof that every possible molecule has a clash-free depiction.
 
 ### How the extras are wired in
 
@@ -141,7 +187,7 @@ Option and result shapes are typed in `src/types/rdkit-minimalib-json-typings.d.
 
 ### Build settings
 
-The build uses RDKit's official Docker settings (`Code/MinimalLib/docker/03_build.Dockerfile`), including InChI and CoordGen support, with one change: `0006` outputs an ES module. Keep it that way rather than turning features off to shrink the binary. With the extras and patches `0002`–`0004`, the RDKit 2026.09.1 WASM is 7.1 MB (2.5 MB gzipped); with only `0001` it is 9.0 MB.
+The build uses RDKit's official Docker settings (`Code/MinimalLib/docker/03_build.Dockerfile`), including InChI and CoordGen support, with one change: `0006` outputs an ES module. Keep it that way rather than turning features off to shrink the binary. The former `0004` ring-template removal is retired because collision repair now uses those templates. The current 2026.09.3 WASM is approximately 7.4 MB; retain the chemistry and drawing features rather than disabling them to reduce size.
 
 `src/init.ts` relies on these emscripten flags. If an RDKit upgrade changes them, `initRDKit()` needs updating:
 
@@ -167,7 +213,6 @@ wasm/
     0001-minilib-forcefield-extras.patch
     0002-drop-etkdgv4-torsion-tables.patch
     0003-inline-header-string-tables.patch
-    0004-drop-default-ring-templates.patch
     0005-drop-npm-publish-check.patch
     0006-export-es6.patch
     0007-bias-3d-depiction.patch

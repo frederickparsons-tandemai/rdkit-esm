@@ -570,7 +570,7 @@ export interface JSMol {
    * @param canvas canvas ID
    * @param details A stringified JSON object containing any of the following options https://www.rdkitjs.com/#drawing-molecules-all-options
    */
-  draw_to_canvas_with_highlights(canvas: HTMLCanvasElement, details: string): void;
+  draw_to_canvas_with_highlights(canvas: HTMLCanvasElement, details: string): string;
 
   /**
    * Draw the molecule to an HTML5 canvas with an offset

@@ -130,6 +130,35 @@ export type DrawingExtentsInclude = Partial<
   >
 >;
 
+/** Tunable 3D distance bias using RDKit's Compute2DCoordsMimicDistmat. */
+export type RDKit3DDepictionBias = {
+  /**
+   * Balance between matching heavy-atom 3D distances (1) and spreading atoms
+   * apart for readability (0). Must be finite and between 0 and 1.
+   * FLEV uses 0.4. This is an optimization weight, not a fraction of 3D geometry.
+   */
+  weight: number;
+  /** Number of candidate layouts sampled. Positive 32-bit integer. @default 200 */
+  samples?: number;
+  /** Random sampling seed. Positive 32-bit integer for reproducible draws. @default 25 */
+  seed?: number;
+  /**
+   * Rotatable bonds to flip per sample. Nonnegative 32-bit integer.
+   * Defaults to RDKit's rotatable-bond count for the molecule, as in FLEV.
+   */
+  flipsPerSample?: number;
+  /**
+   * Repair remaining overlaps, first with bounded local angle changes, then
+   * alternative bond arrangements and ring templates if needed. The broader
+   * search prioritizes clearance over pose similarity and can reshape rings.
+   * Preserve alkene stereo and align to the sampled frame. Bridged-ring bond
+   * crossings receive clear gaps, and crowded attached-H labels are reoriented.
+   * The original 3D molecule is never changed.
+   * False keeps the original sampled depiction. @default true
+   */
+  repairCollisions?: boolean;
+};
+
 export type RDKitDepictionDetails = {
   /**
    * Drawing width in pixels
@@ -477,19 +506,21 @@ export type RDKitDepictionDetails = {
    */
   wedgeBonds: boolean;
   /**
-   * Force generation of new 2D coordinates. Ignored when biasTo3D is true.
+   * Force generation of new 2D coordinates. Ignored when biasTo3D is enabled.
    */
   forceCoords: boolean;
   /**
    * Generate a 2D depiction biased toward the distances in the molecule's first
-   * conformer (which must be marked as 3D), using RDKit GenerateDepictionMatching3DStructure.
+   * conformer (which must be marked as 3D). Boolean true uses RDKit's
+   * GenerateDepictionMatching3DStructure with its fixed parameters. An object
+   * uses Compute2DCoordsMimicDistmat with tunable heavy-atom distance bias.
    * Requires an existing 3D conformer. Only the drawing copy is changed.
    * This is a distance-based bias, not a projection or orientation constraint.
    * Uses RDKit's depictor regardless of preferCoordgen. Takes precedence over
    * forceCoords and useMolBlockWedging; wedges are regenerated for the new layout.
    * @default false
    */
-  biasTo3D: boolean;
+  biasTo3D: boolean | RDKit3DDepictionBias;
   /**
    * Draw wavy bonds for double bonds with unspecified stereo
    */
@@ -1006,6 +1037,12 @@ export type RDKitRemoveHsOptions = {
 };
 
 export type RDKitAlignedCoordsOptions = {
+  /** Explicit [template atom index, molecule atom index] pairs, both zero-based.
+   * Constrains exactly these atoms, including a caller-selected symmetric match.
+   * No chemical matching is performed for an explicit map. The caller must supply
+   * chemically valid correspondence. Cannot be combined with referenceSmarts or
+   * allowRGroups. All indices must be distinct on each side and in range. */
+  atomMap: [number, number][];
   useCoordGen: boolean;
   referenceSmarts: string;
   allowRGroups: boolean;

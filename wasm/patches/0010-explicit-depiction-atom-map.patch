@@ -1,0 +1,52 @@
+--- a/Code/MinimalLib/common.h
++++ b/Code/MinimalLib/common.h
+@@ -1125,6 +1125,32 @@
+   RDDepict::ConstrainedDepictionParams p;
+   bool useCoordGen = false;
+   std::string referenceSmarts;
++  MatchVectType explicitMatch;
++  if (details_json && strlen(details_json)) {
++    try {
++      const auto doc = bj::parse(details_json).as_object();
++      if (const auto *mapping = doc.if_contains("atomMap")) {
++        if (!mapping->is_array() || mapping->as_array().empty() ||
++            doc.contains("referenceSmarts") || doc.contains("allowRGroups")) {
++          return "";
++        }
++        std::vector<bool> refUsed(templateMol.getNumAtoms(), false);
++        std::vector<bool> molUsed(mol.getNumAtoms(), false);
++        for (const auto &entry : mapping->as_array()) {
++          if (!entry.is_array() || entry.as_array().size() != 2) return "";
++          const auto &pair = entry.as_array();
++          if (!pair[0].is_int64() || !pair[1].is_int64()) return "";
++          const auto r = pair[0].as_int64(), m = pair[1].as_int64();
++          if (r < 0 || m < 0 || r >= templateMol.getNumAtoms() ||
++              m >= mol.getNumAtoms() || refUsed[r] || molUsed[m]) return "";
++          refUsed[r] = molUsed[m] = true;
++          explicitMatch.emplace_back(r, m);
++        }
++      }
++    } catch (...) {
++      return "";
++    }
++  }
+   if (details_json && strlen(details_json)) {
+     std::istringstream ss;
+     ss.str(details_json);
+@@ -1150,8 +1176,14 @@
+     }
+   }
+   try {
+-    match = RDDepict::generateDepictionMatching2DStructure(
+-        mol, templateMol, confId, refPattern.get(), p);
++    if (!explicitMatch.empty()) {
++      RDDepict::generateDepictionMatching2DStructure(
++          mol, templateMol, explicitMatch, confId, p);
++      match = explicitMatch;
++    } else {
++      match = RDDepict::generateDepictionMatching2DStructure(
++          mol, templateMol, confId, refPattern.get(), p);
++    }
+   } catch (...) {
+   }
+ #ifdef RDK_BUILD_COORDGEN_SUPPORT
