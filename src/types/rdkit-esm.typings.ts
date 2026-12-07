@@ -86,7 +86,16 @@ export type RDKitGetMolOptions = RDKitGetMolOpt & { throwOnError: boolean };
 export type RDKitGetQMolOptions = { throwOnError: boolean };
 export type RDKitGetRxnOptions = RDKitRxnDetails & { throwOnError: boolean };
 
-export type RDKitGetSVGOptions = Omit<RDKitDepictionDetails, 'returnDrawCoords'>;
+export type RDKitGetSVGOptions = Omit<RDKitDepictionDetails, 'returnDrawCoords'> & {
+  /**
+   * Bias the SVG toward heavy-atom distances in the first 3D conformer using
+   * Compute2DCoordsMimicDistmat, with fixed weight 0.4, 200 samples and seed 25.
+   * Repairs collisions and regenerates stereochemical wedges on a drawing copy;
+   * the source molecule and atom indices are unchanged. Requires a 3D conformer.
+   * Overrides forceCoords and useMolBlockWedging. SVG only. @default false
+   */
+  biasTo3D?: boolean;
+};
 
 export type RDKitMmpaFragsOptions = {
   /**

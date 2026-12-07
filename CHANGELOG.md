@@ -4,9 +4,8 @@
 
 - Allow explicit `[templateIndex, moleculeIndex]` pairs in `generateAlignedCoords({ atomMap })`, exposing RDKit's constrained-depiction overload for pose-resolved symmetric scaffold correspondence. Existing automatic matching remains the default.
 
-- Add `biasTo3D` to molecule drawing options, exposing RDKit's `GenerateDepictionMatching3DStructure` through `getSVG` and `getSVGWithDrawCoords` without changing the input 3D conformation. Includes the rebuilt WASM binary.
-- Support `biasTo3D: { weight, samples?, seed?, flipsPerSample? }` for tunable heavy-atom distance bias through `Compute2DCoordsMimicDistmat`. `{ weight: 0.4 }` uses FLEV's sampling settings. Boolean options retain their previous behavior; SVG and canvas report invalid bias options.
-- Repair residual collisions in object-mode 3D-biased depictions using bounded native angle adjustments, with ring templates and alternative bond arrangements for unresolved fragments. Preserve alkene stereochemistry, align repairs to the sampled orientation and distinguish conventional bridged-ring crossings with transparent gaps. Restore RDKit ring templates for this fallback, and reorient crowded implicit-hydrogen labels away from unrelated bonds. `repairCollisions: false` retains the original sampled layout.
+- Add SVG-only `biasTo3D: true` using `Compute2DCoordsMimicDistmat` with fixed FLEV settings (weight 0.4, 200 samples, seed 25 and automatic rotatable-bond count). Supported by `getSVG` and `getSVGWithDrawCoords`; the input 3D conformation and atom order are unchanged. Includes the rebuilt WASM binary.
+- Always repair residual collisions in biased depictions using bounded native angle adjustments, with ring templates and alternative bond arrangements for unresolved fragments. Preserve alkene stereochemistry, align repairs to the sampled orientation, distinguish conventional bridged-ring crossings with transparent gaps and reorient crowded attached-H labels. Restore RDKit ring templates for the fallback.
 - Correct the `forceCoords` documentation: it forces new 2D coordinates, rather than retaining existing coordinates.
 
 ## [v0.9.1]

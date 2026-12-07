@@ -241,8 +241,6 @@ export class Mol implements Disposable {
    *
    * // Bias a 2D drawing toward this molecule's existing 3D conformation
    * const svg = mol.getSVG({ biasTo3D: true });
-   * // Tune the balance between 3D distances and drawing readability (FLEV settings)
-   * const svg = mol.getSVG({ biasTo3D: { weight: 0.4 } });
    *
    * // With atom highlighting
    * const svg = mol.getSVG({ atoms: [0, 1, 2], highlightColour: [1, 0, 0, 1] });
@@ -254,8 +252,7 @@ export class Mol implements Disposable {
       );
     }
 
-    const mol = this.jsMol;
-    if (!options) return mol.get_svg();
+    if (!options) return this.jsMol.get_svg();
     return this.getSVGResult(options);
   }
 
@@ -279,6 +276,7 @@ export class Mol implements Disposable {
     // MinimalLib returns a diagnostic string for invalid drawing options.
     if (
       options.biasTo3D !== undefined &&
+      options.biasTo3D !== false &&
       !result.startsWith(options.returnDrawCoords ? '{' : '<')
     ) {
       throw new Error(result);
@@ -726,11 +724,13 @@ export class Mol implements Disposable {
       if (options.referenceSmarts !== undefined || options.allowRGroups !== undefined) {
         throw new Error('atomMap cannot be combined with referenceSmarts or allowRGroups');
       }
-      const refs = new Set<number>(),
-        atoms = new Set<number>();
       if (!Array.isArray(options.atomMap) || !options.atomMap.length) {
         throw new RangeError('atomMap must contain at least one atom pair');
       }
+      const templateAtoms = new Set<number>();
+      const matchedAtoms = new Set<number>();
+      const templateAtomCount = template.numAtoms;
+      const atomCount = this.numAtoms;
       for (const pair of options.atomMap) {
         if (
           !Array.isArray(pair) ||
@@ -738,18 +738,18 @@ export class Mol implements Disposable {
           !Number.isInteger(pair[0]) ||
           !Number.isInteger(pair[1]) ||
           pair[0] < 0 ||
-          pair[0] >= template.numAtoms ||
+          pair[0] >= templateAtomCount ||
           pair[1] < 0 ||
-          pair[1] >= this.numAtoms ||
-          refs.has(pair[0]) ||
-          atoms.has(pair[1])
+          pair[1] >= atomCount ||
+          templateAtoms.has(pair[0]) ||
+          matchedAtoms.has(pair[1])
         ) {
           throw new RangeError(
             'atomMap requires unique, in-range template and molecule atom indices',
           );
         }
-        refs.add(pair[0]);
-        atoms.add(pair[1]);
+        templateAtoms.add(pair[0]);
+        matchedAtoms.add(pair[1]);
       }
     }
     const matchJson = this.jsMol.generate_aligned_coords(
@@ -805,11 +805,13 @@ export class Mol implements Disposable {
 
   // -- Canvas drawing --
 
-  drawToCanvas(canvas: HTMLCanvasElement, options?: Partial<RDKitGetSVGOptions>): void {
+  drawToCanvas(
+    canvas: HTMLCanvasElement,
+    options?: Partial<Omit<RDKitGetSVGOptions, 'biasTo3D'>>,
+  ): void {
     const mol = this.jsMol;
     if (options) {
-      const problem = mol.draw_to_canvas_with_highlights(canvas, JSON.stringify(options));
-      if (options.biasTo3D !== undefined && problem) throw new Error(problem);
+      mol.draw_to_canvas_with_highlights(canvas, JSON.stringify(options));
     } else {
       mol.draw_to_canvas(canvas, -1, -1);
     }

@@ -50,7 +50,6 @@ export type {
   RDKitSubstructMatch,
   RDKitSubstructMatchOptions,
   RDKitDescriptors,
-  RDKit3DDepictionBias,
   RDKitJson,
   RDKitJsonAtom,
   RDKitJsonBond,

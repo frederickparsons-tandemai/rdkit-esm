@@ -53,22 +53,45 @@ if (mol) {
 
 ### Drawing from a 3D conformation
 
-Pass `biasTo3D: true` to generate a readable 2D drawing biased toward a molecule's
+Pass `biasTo3D: true` to generate a readable SVG biased toward a molecule's
 existing 3D conformation, for example a ligand extracted from a crystal structure:
 
 ```ts
 using ligand = rdkit.getMol(ligandMolblock, { throwOnError: true });
 const svg = ligand.getSVG({ biasTo3D: true, width: 600, height: 400 });
 
-// For interaction diagrams: atom positions come from that same drawing.
+// Interaction anchors use the coordinates from that same drawing.
 const drawing = ligand.getSVGWithDrawCoords({ biasTo3D: true });
 // drawing.svg; drawing.drawCoords[atomIndex] = [x, y] in SVG pixels
-
-// Tune the bias using Compute2DCoordsMimicDistmat, with FLEV's settings:
-const tuned = ligand.getSVGWithDrawCoords({
-  biasTo3D: { weight: 0.4, samples: 200, seed: 25 },
-});
 ```
+
+This uses `Compute2DCoordsMimicDistmat` with fixed weight **0.4**, **200 samples**,
+seed **25**, and the molecule's rotatable-bond count for flips per sample. These
+settings follow Coot's [FLEV weight](https://github.com/pemsley/coot/blob/97c818748ee464282ff41a7b82d83263df36d183/pli/flev.cc#L803)
+and [depiction sampling](https://github.com/pemsley/coot/blob/97c818748ee464282ff41a7b82d83263df36d183/lidia-core/rdkit-interface.cc#L2664).
+They are internal constants, not configurable drawing options. The fixed seed
+makes repeated draws reproducible for the same molecule, atom order and RDKit
+version. Hydrogen atoms retain their identities, but their distances do not
+influence the bias.
+
+Collision repair is always enabled with the bias. Local angle adjustments
+preserve bonds and rings and limit relative RMS change in heavy-atom pair
+distances to 15%. If clashes remain, a broader search uses alternative bond
+arrangements, ring templates, standard RDKit coordinates and CoordGen. This
+fallback prioritizes clearance, then distance agreement; it can reshape rings
+and exceed the local bound. Both stages preserve defined alkene stereochemistry.
+Clear fragments bypass the broader search. Conventional bridged-ring crossings
+receive transparent gaps, and crowded attached-H labels are reoriented away
+from unrelated bonds. These finite searches do not guarantee a clash-free
+drawing for every possible molecule.
+
+Only a temporary drawing copy changes. The original conformers, atom order and
+chemical identity remain intact. The first conformer must exist and be marked
+as 3D, with coordinates in ångströms; otherwise the call throws. The bias uses
+interatomic distances, not a direct projection or viewing-angle constraint.
+It overrides `forceCoords` and `useMolBlockWedging`, regenerating wedges for the
+new coordinates. Omit `biasTo3D` or set it to `false` for ordinary drawing.
+The option is supported only by `getSVG` and `getSVGWithDrawCoords`, not Canvas.
 
 For an analog series, constrain a shared scaffold to a reference's existing **2D**
 coordinates using `analog.generateAlignedCoords(reference, { atomMap })`.
@@ -78,61 +101,6 @@ substructure matches using aligned 3D poses. RDKit fixes those atoms and builds
 the remaining structure around them. This mutates the analog's conformer, so use
 a copy to preserve its original pose. Omit `atomMap` for automatic matching;
 do not combine it with `referenceSmarts` or `allowRGroups`.
-
-Boolean `true` calls RDKit's `GenerateDepictionMatching3DStructure` with its
-existing fixed parameters. An options object calls `Compute2DCoordsMimicDistmat`,
-matching **heavy-atom** distances, as in Coot/FLEV. Both use a temporary copy and
-the molecule's first conformer as their reference. They leave the original
-3D coordinates, atom ordering and stereochemistry intact. They throw if the
-first conformer is missing or is not marked as 3D; SMILES alone is insufficient.
-Input coordinates should use the usual molecular units of ångströms.
-
-The object requires `weight`, a finite number from 0 to 1. Zero optimizes atom
-separation alone; one optimizes agreement with the reference distances alone.
-Intermediate values balance these objectives. Higher weight can make drawings
-more crowded, and this sampled optimization does not guarantee that every
-increase in weight improves distance agreement. Even at zero, object mode still
-uses the distance-matrix sampler and requires a 3D conformer; it is not CoordGen.
-
-`samples` defaults to 200 and `seed` to 25; both must be positive 32-bit integers.
-`flipsPerSample` defaults to RDKit's rotatable-bond count and accepts a nonnegative
-32-bit integer. A fixed seed makes repeated draws reproducible for the same
-molecule, atom order, options and RDKit version. Hydrogen atoms are retained, but
-their 3D distances do not influence the object mode's distance objective.
-These options also work with `getSVG` and `drawToCanvas`.
-
-Object mode also defaults to `repairCollisions: true`. RDKit first tries local
-angle adjustments that preserve bonds and rings, accepting only fewer clashes
-and at most 15% relative RMS change in heavy-atom pair distances. If clashes
-remain, it searches alternative bond arrangements and ring embeddings using
-RDKit's ring templates, its standard depictor and CoordGen. This second stage
-prioritizes clearance, then the requested distance/density objective. It can
-change ring geometry and exceed the local 15% bound, while preserving defined
-alkene stereochemistry and aligning the result to the sampled drawing frame.
-Already clear fragments bypass this broader search.
-
-Conventional crossings within bridged rings receive a transparent gap in a plain
-single bond. This distinguishes the two bonds without changing connectivity,
-stereobonds or atom positions. It does not conceal overlapping atoms. Attached
-hydrogen labels are reoriented when they touch unrelated bonds, without moving
-the atom or changing its hydrogen count. There is
-no guarantee of a clash-free drawing for every possible molecule.
-
-Set `repairCollisions: false` to retain the exact sampled layout, including when
-studying the weight objective alone. The original molecule, atom indices and 3D
-conformers are never modified. This cleanup is an RDKit-ESM addition; the
-sampling defaults below follow FLEV.
-
-The defaults follow Coot's [FLEV weight](https://github.com/pemsley/coot/blob/97c818748ee464282ff41a7b82d83263df36d183/pli/flev.cc#L803)
-and [depiction sampling](https://github.com/pemsley/coot/blob/97c818748ee464282ff41a7b82d83263df36d183/lidia-core/rdkit-interface.cc#L2664),
-using [RDKit's distance-matrix depictor](https://www.rdkit.org/docs/cppapi/namespaceRDDepict.html).
-
-The bias uses interatomic distances. It is **not a direct 3D projection**, does
-not preserve the pocket's viewing angle, and does not guarantee a shared layout
-for different analogs. It uses RDKit's depictor regardless of `preferCoordgen`.
-`biasTo3D` takes precedence over `forceCoords` and `useMolBlockWedging`, so the
-new layout is retained and bond wedges are regenerated from stereochemistry.
-Omitting the option, or setting it to `false`, preserves existing behavior.
 
 ### Important note about code bundling
 

@@ -11,7 +11,7 @@ A SMILES file used for substructure library testing.
 Source: RDKit at the commit pinned in `wasm/RDKIT_SHA`,
 `Code/GraphMol/Depictor/test_data/1XP0_ligand.sdf` (BSD-3-Clause;
 see `wasm/RDKIT-LICENSE.txt`). This is the crystallographic ligand used by
-RDKit's own `generateDepictionMatching3DStructure` test.
+RDKit's own 3D-biased depiction tests.
 
 ## 6y2f_ligand.mol and 3ptb_ligand.mol
 
@@ -41,3 +41,15 @@ Mol\* and CCD pipeline, without optimizing the source geometry. Together with
 and a morphinan scaffold. Tests require separated atoms, clear bond routing,
 retained crystal-distance agreement and unchanged molecular identity. 4DKL uses
 a conventional bridge crossing with a tested transparent gap in the rendered bond.
+
+## unrepaired-depictions.json
+
+Unrepaired 2D controls for 6Y2F, 1FAP and 3PTB, captured from RDKit-ESM commit
+`dd3596f940dd52da3ab84a1a127c36ba0522b450` using the deposited ligand fixtures,
+distance-matrix weight 0.4, 200 samples, seed 25 and automatic rotatable-bond
+count, before collision repair. Coordinates are SVG pixels in input atom order
+at the default drawing size. They are schematic controls, not experimental data.
+
+These retain the scientific checks for local shape, bond/ring preservation and
+an unchanged clear ligand without exposing a production switch solely for tests.
+The tests compare normalized distances and clearance, not repaired SVG snapshots.

@@ -16,10 +16,9 @@ describe('Mol type definitions', () => {
       Parameters<Mol['getSVGWithDrawCoords']>[0]
     >();
     expectTypeOf({ width: 200 }).toExtend<Parameters<Mol['getSVGWithDrawCoords']>[0]>();
-    expectTypeOf({
-      biasTo3D: { weight: 0.4, samples: 200, seed: 25, repairCollisions: false },
-    }).toExtend<Parameters<Mol['getSVGWithDrawCoords']>[0]>();
-    expectTypeOf({ biasTo3D: {} }).not.toExtend<Parameters<Mol['getSVG']>[0]>();
+    expectTypeOf({ biasTo3D: true }).toExtend<Parameters<Mol['getSVGWithDrawCoords']>[0]>();
+    expectTypeOf({ biasTo3D: { weight: 0.4 } }).not.toExtend<Parameters<Mol['getSVG']>[0]>();
+    expectTypeOf({ biasTo3D: true }).not.toExtend<Parameters<Mol['drawToCanvas']>[1]>();
   });
 
   it('force-field methods return non-null results with throwOnError: true', () => {

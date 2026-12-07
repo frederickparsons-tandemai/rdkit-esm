@@ -1,165 +1,186 @@
 diff --git a/Code/MinimalLib/common.h b/Code/MinimalLib/common.h
 --- a/Code/MinimalLib/common.h
 +++ b/Code/MinimalLib/common.h
-@@ -13,6 +13,7 @@
+@@ -12,6 +12,10 @@
+ #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
  #endif
-
- #include <string>
+ 
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
 +#include <limits>
+ #include <string>
  #include <RDGeneral/versions.h>
  #include <GraphMol/RDKitBase.h>
- #include <GraphMol/MolPickler.h>
-@@ -547,6 +548,50 @@
+@@ -25,6 +29,7 @@
+ #include <GraphMol/MolDraw2D/MolDraw2DSVG.h>
+ #include <GraphMol/Substruct/SubstructMatch.h>
+ #include <GraphMol/MolInterchange/MolInterchange.h>
++#include <GraphMol/Descriptors/Lipinski.h>
+ #include <GraphMol/Descriptors/Property.h>
+ #include <GraphMol/Descriptors/MolDescriptors.h>
+ #include <GraphMol/Fingerprints/Fingerprints.h>
+@@ -541,12 +546,16 @@ process_details(bj::object &doc, const std::string &details, int &width,
+ }
+ 
+ std::string process_mol_details(const std::string &details,
+-                                MolDrawingDetails &molDrawingDetails) {
++                                MolDrawingDetails &molDrawingDetails,
++                                bool allow3DBias) {
+   bj::object doc;
+   auto problems = process_details(doc, details, molDrawingDetails);
    if (!problems.empty()) {
      return problems;
    }
-+  if (const auto *bias = doc.if_contains("biasTo3D")) {
-+    if (bias->is_bool()) {
-+      molDrawingDetails.biasTo3D = bias->as_bool();
-+    } else if (bias->is_object()) {
-+      molDrawingDetails.biasTo3D = true;
-+      auto &settings = molDrawingDetails.distanceBias.emplace();
-+      const auto &options = bias->as_object();
-+      if (const auto *repair = options.if_contains("repairCollisions")) {
-+        if (!repair->is_bool())
-+          return "biasTo3D.repairCollisions must be a boolean";
-+        settings.repairCollisions = repair->as_bool();
-+      }
-+      const auto *weight = options.if_contains("weight");
-+      if (!weight || !weight->is_number()) {
-+        return "biasTo3D.weight must be a finite number between 0 and 1";
-+      }
-+      settings.weight = weight->to_number<double>();
-+      if (!std::isfinite(settings.weight) || settings.weight < 0 ||
-+          settings.weight > 1) {
-+        return "biasTo3D.weight must be a finite number between 0 and 1";
-+      }
-+      auto readCount = [&options](const char *key, int minimum,
-+                                  int &target) -> std::string {
-+        if (const auto *value = options.if_contains(key)) {
-+          if (!value->is_int64() || value->as_int64() < minimum ||
-+              value->as_int64() > std::numeric_limits<int>::max()) {
-+            return std::string("biasTo3D.") + key +
-+                   " must be an integer between " + std::to_string(minimum) +
-+                   " and 2147483647";
-+          }
-+          target = static_cast<int>(value->as_int64());
-+        }
-+        return "";
-+      };
-+      for (const auto &problem :
-+           {readCount("samples", 1, settings.samples),
-+            readCount("seed", 1, settings.seed),
-+            readCount("flipsPerSample", 0, settings.flipsPerSample)}) {
-+        if (!problem.empty()) return problem;
-+      }
-+    } else {
-+      return "biasTo3D must be a boolean or an options object";
-+    }
++  if (allow3DBias) {
++    GET_JSON_VALUE(doc, molDrawingDetails, biasTo3D, bool)
 +  }
    bool haveAtomMultiColors;
    problems = parse_highlight_multi_colors(doc, molDrawingDetails.atomMultiMap,
                                            "highlightAtomMultipleColors",
+@@ -824,7 +833,57 @@ class SVGDrawerFromDetails : public DrawerFromDetails {
+ std::string mol_to_svg(const ROMol &m, int w = -1, int h = -1,
+                        const std::string &details = "") {
+   SVGDrawerFromDetails svgDrawer(w, h, details);
+-  return svgDrawer.draw_mol(m);
++  return svgDrawer.draw_mol(m, true);
++}
++
++std::string prepare_3d_biased_drawing(const ROMol &mol,
++                                     std::unique_ptr<RWMol> &drawnMol) {
++  if (!mol.getNumConformers() || !mol.getConformer().is3D()) {
++    return "biasTo3D requires an existing 3D conformer";
++  }
++  const auto &conf = mol.getConformer();
++  const std::uint64_t count = mol.getNumAtoms();
++  const std::uint64_t pairCount = count < 2 ? 0 : count * (count - 1) / 2;
++  if (pairCount > std::numeric_limits<size_t>::max() / sizeof(double)) {
++    return "Molecule is too large for biasTo3D";
++  }
++  RDDepict::DOUBLE_SMART_PTR distances(new double[pairCount]);
++  // Skip hydrogens while keeping the native distance matrix in input order.
++  std::fill_n(distances.get(), pairCount, -1.0);
++  std::vector<unsigned int> heavyAtoms;
++  for (const auto atom : mol.atoms()) {
++    if (atom->getAtomicNum() == 1) {
++      continue;
++    }
++    const auto index = atom->getIdx();
++    const auto &position = conf.getAtomPos(index);
++    if (!std::isfinite(position.x) || !std::isfinite(position.y) ||
++        !std::isfinite(position.z)) {
++      return "biasTo3D requires finite 3D coordinates";
++    }
++    const auto row = index < 2 ? 0 : std::uint64_t{index} * (index - 1) / 2;
++    for (auto previous : heavyAtoms) {
++      const auto distance = (position - conf.getAtomPos(previous)).length();
++      if (!std::isfinite(distance)) {
++        return "biasTo3D requires finite 3D distances";
++      }
++      distances[row + previous] = distance;
++    }
++    heavyAtoms.push_back(index);
++  }
++
++  // Fixed FLEV sampling settings. Keep only the input conformer used here.
++  constexpr double weight = 0.4;
++  constexpr unsigned int samples = 200;
++  constexpr int seed = 25;
++  drawnMol = std::make_unique<RWMol>(mol, false, conf.getId());
++  RDDepict::compute2DCoordsMimicDistMat(
++      *drawnMol, &distances, true, true, weight,
++      Descriptors::calcNumRotatableBonds(mol), samples, seed, true, true, true);
++  // Original wedges describe the source pose. Regenerate them for the drawing.
++  MolOps::clearSingleBondDirFlags(*drawnMol, true);
++  Chirality::clearMolBlockWedgingInfo(*drawnMol);
++  return "";
+ }
+ 
+ std::string rxn_to_svg(const ChemicalReaction &rxn, int w = -1, int h = -1,
 diff --git a/Code/MinimalLib/common_defs.h b/Code/MinimalLib/common_defs.h
+index ca260c1..1c9b240 100644
 --- a/Code/MinimalLib/common_defs.h
 +++ b/Code/MinimalLib/common_defs.h
-@@ -11,7 +11,14 @@
- #include <GraphMol/MolDraw2D/MolDraw2DHelpers.h>
- #include <GraphMol/MolDraw2D/MolDraw2DUtils.h>
- #include <GraphMol/Chirality.h>
-+#include <GraphMol/Conformer.h>
-+#include <GraphMol/Depictor/RDDepictor.h>
-+#include <GraphMol/Descriptors/Lipinski.h>
-+#include <GraphMol/MolOps.h>
- #include <boost/json.hpp>
-+#include <algorithm>
-+#include <cmath>
-+#include <optional>
- #include <string>
- #include <vector>
-
-@@ -40,7 +47,17 @@
-   std::vector<int> bondIds;
+@@ -41,6 +41,7 @@ struct DrawingDetails {
  };
-
-+struct Depiction3DBiasDetails {
-+  double weight = 0.4;
-+  bool repairCollisions = true;
-+  int samples = 200;
-+  int seed = 25;
-+  int flipsPerSample = -1;  // default: the molecule's rotatable-bond count
-+};
-+
+ 
  struct MolDrawingDetails : public DrawingDetails {
 +  bool biasTo3D = false;
-+  std::optional<Depiction3DBiasDetails> distanceBias;
    std::map<int, DrawColour> atomMap;
    std::map<int, DrawColour> bondMap;
    std::map<int, std::vector<DrawColour>> atomMultiMap;
-@@ -92,15 +109,64 @@
+@@ -55,7 +56,10 @@ struct RxnDrawingDetails : public DrawingDetails {
+ };
+ 
+ extern std::string process_mol_details(const std::string &details,
+-                                       MolDrawingDetails &molDrawingDetails);
++                                       MolDrawingDetails &molDrawingDetails,
++                                       bool allow3DBias = false);
++extern std::string prepare_3d_biased_drawing(
++    const ROMol &mol, std::unique_ptr<RWMol> &drawnMol);
+ [[deprecated(
+     "please use the overload taking MolDrawingDetails& as parameter")]] extern std::
+     string
+@@ -82,12 +86,13 @@ extern std::string process_rxn_details(const std::string &details,
+ class DrawerFromDetails {
+  public:
+   virtual ~DrawerFromDetails() {}
+-  std::string draw_mol(const ROMol &mol) {
++  std::string draw_mol(const ROMol &mol, bool allow3DBias = false) {
+     MolDrawingDetails molDrawingDetails;
+     molDrawingDetails.width = d_width;
+     molDrawingDetails.height = d_height;
+     if (!d_details.empty()) {
+-      auto problems = process_mol_details(d_details, molDrawingDetails);
++      auto problems =
++          process_mol_details(d_details, molDrawingDetails, allow3DBias);
+       if (!problems.empty()) {
          return problems;
        }
-     }
-+    if (molDrawingDetails.biasTo3D &&
-+        (!mol.getNumConformers() || !mol.getConformer().is3D())) {
-+      return "biasTo3D requires an existing 3D conformer";
-+    }
-     initDrawer(molDrawingDetails);
-     const ROMol *molPtr = &mol;
+@@ -97,7 +102,16 @@ class DrawerFromDetails {
      std::unique_ptr<RWMol> drawnMol;
      bool haveMultiMap = (!molDrawingDetails.atomMultiMap.empty() ||
                           !molDrawingDetails.bondMultiMap.empty());
 -    if (molDrawingDetails.useMolBlockWedging || haveMultiMap) {
-+    if (molDrawingDetails.useMolBlockWedging || haveMultiMap ||
-+        molDrawingDetails.biasTo3D) {
++    if (molDrawingDetails.biasTo3D) {
++      auto problems = prepare_3d_biased_drawing(mol, drawnMol);
++      if (!problems.empty()) {
++        return problems;
++      }
++      molPtr = drawnMol.get();
++      molDrawingDetails.forceCoords = false;
++      drawer().drawOptions().useMolBlockWedging = false;
++      drawer().drawOptions().repair3DBiasedDrawing = true;
++    } else if (molDrawingDetails.useMolBlockWedging || haveMultiMap) {
        drawnMol.reset(new RWMol(mol));
        molPtr = static_cast<ROMol *>(drawnMol.get());
--      if (molDrawingDetails.useMolBlockWedging) {
-+      if (molDrawingDetails.biasTo3D) {
-+        // Use the original conformer as the reference, modifying only the copy.
-+        if (molDrawingDetails.distanceBias) {
-+          const auto &bias = *molDrawingDetails.distanceBias;
-+          const auto &conf = mol.getConformer();
-+          const size_t count = mol.getNumAtoms();
-+          const size_t pairs = count ? count * (count - 1) / 2 : 0;
-+          RDDepict::DOUBLE_SMART_PTR distances(new double[pairs]);
-+          // Negative entries are ignored by RDKit. Exclude hydrogen distances
-+          // while retaining every atom and its index in the molecule.
-+          std::fill_n(distances.get(), pairs, -1.0);
-+          for (size_t i = 1; i < count; ++i) {
-+            if (mol.getAtomWithIdx(i)->getAtomicNum() == 1) continue;
-+            for (size_t j = 0; j < i; ++j) {
-+              if (mol.getAtomWithIdx(j)->getAtomicNum() == 1) continue;
-+              const double distance =
-+                  (conf.getAtomPos(i) - conf.getAtomPos(j)).length();
-+              if (!std::isfinite(distance)) {
-+                return "biasTo3D requires finite 3D coordinates";
-+              }
-+              distances[i * (i - 1) / 2 + j] = distance;
-+            }
-+          }
-+          const auto flips =
-+              bias.flipsPerSample < 0
-+                  ? Descriptors::calcNumRotatableBonds(mol)
-+                  : static_cast<unsigned int>(bias.flipsPerSample);
-+          RDDepict::compute2DCoordsMimicDistMat(
-+              *drawnMol, &distances, true, true, bias.weight, flips,
-+              bias.samples, bias.seed, true, true, bias.repairCollisions);
-+          // Only the drawing copy opts into bond/label clearance and bridge
-+          // gaps. Gaps separate crossing bonds, never conceal overlapping
-+          // atoms.
-+          drawnMol->setProp("_depictRepairDrawing", bias.repairCollisions);
-+        } else {
-+          RDDepict::generateDepictionMatching3DStructure(*drawnMol, mol, -1,
-+                                                         nullptr, false, true);
-+        }
-+        // Old wedges describe the old geometry. Recompute them from stereo
-+        // tags.
-+        MolOps::clearSingleBondDirFlags(*drawnMol, true);
-+        Chirality::clearMolBlockWedgingInfo(*drawnMol);
-+        molDrawingDetails.forceCoords = false;
-+        drawer().drawOptions().useMolBlockWedging = false;
-+      } else if (molDrawingDetails.useMolBlockWedging) {
-         Chirality::reapplyMolBlockWedging(*drawnMol);
-         drawer().drawOptions().useMolBlockWedging = false;
+       if (molDrawingDetails.useMolBlockWedging) {
+@@ -131,8 +145,11 @@ class DrawerFromDetails {
+     }
+     if (molDrawingDetails.returnDrawCoords) {
+       d_drawCoords.reset(new std::vector<RDGeom::Point2D>());
+-      d_drawCoords->reserve(molPtr->getNumAtoms());
+-      for (size_t i = 0; i < molPtr->getNumAtoms(); ++i) {
++      // Multicolor preparation can add chiral H glyphs to the drawing copy.
++      const auto atomCount =
++          molDrawingDetails.biasTo3D ? mol.getNumAtoms() : molPtr->getNumAtoms();
++      d_drawCoords->reserve(atomCount);
++      for (size_t i = 0; i < atomCount; ++i) {
+         d_drawCoords->push_back(drawer().getDrawCoords(i));
        }
+     }
+diff --git a/Code/MinimalLib/minilib.cpp b/Code/MinimalLib/minilib.cpp
+index f01c646..3025169 100644
+--- a/Code/MinimalLib/minilib.cpp
++++ b/Code/MinimalLib/minilib.cpp
+@@ -132,9 +132,7 @@ std::string JSMolBase::get_svg(int w, int h) const {
+ }
+ std::string JSMolBase::get_svg_with_highlights(
+     const std::string &details) const {
+-  int w = d_defaultWidth;
+-  int h = d_defaultHeight;
+-  return MinimalLib::mol_to_svg(get(), w, h, details);
++  return MinimalLib::mol_to_svg(get(), d_defaultWidth, d_defaultHeight, details);
+ }
+ 
+ #ifdef RDK_BUILD_INCHI_SUPPORT

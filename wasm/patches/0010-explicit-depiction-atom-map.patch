@@ -1,39 +1,86 @@
+diff --git a/Code/MinimalLib/common.h b/Code/MinimalLib/common.h
 --- a/Code/MinimalLib/common.h
 +++ b/Code/MinimalLib/common.h
-@@ -1125,6 +1125,32 @@
+@@ -1166,6 +1166,42 @@ std::unique_ptr<ExplicitBitVect> avalon_fp_as_bitvect(
+ }
+ #endif
+ 
++namespace {
++bool parse_explicit_atom_map(const bj::value &mapping,
++                             unsigned int templateSize, unsigned int molSize,
++                             MatchVectType &match) {
++  if (!mapping.is_array() || mapping.as_array().empty()) {
++    return false;
++  }
++  const auto &entries = mapping.as_array();
++  if (entries.size() > std::min(templateSize, molSize)) {
++    return false;
++  }
++  std::vector<bool> usedTemplateAtoms(templateSize, false);
++  std::vector<bool> usedMolAtoms(molSize, false);
++  match.reserve(entries.size());
++  for (const auto &entry : entries) {
++    if (!entry.is_array() || entry.as_array().size() != 2) {
++      return false;
++    }
++    const auto &pair = entry.as_array();
++    if (!pair[0].is_int64() || !pair[1].is_int64()) {
++      return false;
++    }
++    const auto templateIndex = pair[0].as_int64();
++    const auto molIndex = pair[1].as_int64();
++    if (templateIndex < 0 || templateIndex >= templateSize || molIndex < 0 ||
++        molIndex >= molSize || usedTemplateAtoms[templateIndex] ||
++        usedMolAtoms[molIndex]) {
++      return false;
++    }
++    usedTemplateAtoms[templateIndex] = usedMolAtoms[molIndex] = true;
++    match.emplace_back(templateIndex, molIndex);
++  }
++  return true;
++}
++}  // namespace
++
+ // If alignOnly is set to true in details_json, original molblock wedging
+ // information is preserved, and inverted if needed (in case the rigid-body
+ // alignment required a flip around the Z axis).
+@@ -1184,11 +1220,31 @@ std::string generate_aligned_coords(ROMol &mol, const ROMol &templateMol,
    RDDepict::ConstrainedDepictionParams p;
    bool useCoordGen = false;
    std::string referenceSmarts;
+-  if (details_json && strlen(details_json)) {
+-    std::istringstream ss;
+-    ss.str(details_json);
 +  MatchVectType explicitMatch;
-+  if (details_json && strlen(details_json)) {
++  if (details_json && *details_json) {
++    std::istringstream ss(details_json);
+     boost::property_tree::ptree pt;
+-    boost::property_tree::read_json(ss, pt);
 +    try {
-+      const auto doc = bj::parse(details_json).as_object();
-+      if (const auto *mapping = doc.if_contains("atomMap")) {
-+        if (!mapping->is_array() || mapping->as_array().empty() ||
-+            doc.contains("referenceSmarts") || doc.contains("allowRGroups")) {
-+          return "";
-+        }
-+        std::vector<bool> refUsed(templateMol.getNumAtoms(), false);
-+        std::vector<bool> molUsed(mol.getNumAtoms(), false);
-+        for (const auto &entry : mapping->as_array()) {
-+          if (!entry.is_array() || entry.as_array().size() != 2) return "";
-+          const auto &pair = entry.as_array();
-+          if (!pair[0].is_int64() || !pair[1].is_int64()) return "";
-+          const auto r = pair[0].as_int64(), m = pair[1].as_int64();
-+          if (r < 0 || m < 0 || r >= templateMol.getNumAtoms() ||
-+              m >= mol.getNumAtoms() || refUsed[r] || molUsed[m]) return "";
-+          refUsed[r] = molUsed[m] = true;
-+          explicitMatch.emplace_back(r, m);
-+        }
-+      }
-+    } catch (...) {
++      boost::property_tree::read_json(ss, pt);
++    } catch (const boost::property_tree::json_parser_error &) {
 +      return "";
 +    }
-+  }
-   if (details_json && strlen(details_json)) {
-     std::istringstream ss;
-     ss.str(details_json);
-@@ -1150,8 +1176,14 @@
++    if (pt.get_child_optional("atomMap")) {
++      if (pt.get_child_optional("referenceSmarts") ||
++          pt.get_child_optional("allowRGroups")) {
++        return "";
++      }
++      // Property trees cannot distinguish numbers from strings. Validate
++      // explicit maps against the typed JSON values at the raw WASM boundary.
++      boost::system::error_code error;
++      const auto parsed = bj::parse(details_json, error);
++      if (error || !parsed.is_object() ||
++          !parse_explicit_atom_map(parsed.as_object().at("atomMap"),
++                                   templateMol.getNumAtoms(), mol.getNumAtoms(),
++                                   explicitMatch)) {
++        return "";
++      }
++    }
+     LPT_OPT_GET(useCoordGen);
+     LPT_OPT_GET(referenceSmarts);
+     LPT_OPT_GET2(p, allowRGroups);
+@@ -1209,8 +1265,14 @@ std::string generate_aligned_coords(ROMol &mol, const ROMol &templateMol,
      }
    }
    try {

@@ -1,256 +1,5 @@
-diff --git a/Code/GraphMol/Depictor/RDDepictor.cpp b/Code/GraphMol/Depictor/RDDepictor.cpp
---- a/Code/GraphMol/Depictor/RDDepictor.cpp
-+++ b/Code/GraphMol/Depictor/RDDepictor.cpp
-@@ -681,31 +681,203 @@
-
-   \param sampleSeed - seed for the random sampling process
- */
-+namespace {
-+bool preservesDoubleBondStereo(const EmbeddedFrag &reference,
-+                               const EmbeddedFrag &candidate,
-+                               const RDKit::ROMol &mol) {
-+  const auto &before = reference.GetEmbeddedAtoms();
-+  const auto &after = candidate.GetEmbeddedAtoms();
-+  for (const auto bond : mol.bonds()) {
-+    if (bond->getStereo() <= RDKit::Bond::STEREOANY ||
-+        bond->getStereo() > RDKit::Bond::STEREOTRANS ||
-+        bond->getStereoAtoms().size() != 2 ||
-+        !before.count(bond->getBeginAtomIdx()) ||
-+        !before.count(bond->getEndAtomIdx()))
-+      continue;
-+    const auto sideProduct = [&](const auto &atoms) {
-+      const auto a = atoms.at(bond->getBeginAtomIdx()).loc;
-+      const auto axis = atoms.at(bond->getEndAtomIdx()).loc - a;
-+      const auto left = atoms.at(bond->getStereoAtoms()[0]).loc - a;
-+      const auto right = atoms.at(bond->getStereoAtoms()[1]).loc - a;
-+      return (axis.x * left.y - axis.y * left.x) *
-+             (axis.x * right.y - axis.y * right.x);
-+    };
-+    if (sideProduct(before) * sideProduct(after) <= 0) return false;
-+  }
-+  return true;
-+}
-+
-+void repairLocalCollisions(EmbeddedFrag &eri, RDKit::ROMol &mol) {
-+  const auto original = eri;
-+  const auto topology = RDKit::MolOps::getDistanceMat(mol);
-+  const auto collisions = eri.findCollisions(topology, true, false).size();
-+  if (collisions) {
-+    // Local angle changes preserve bond lengths and ring geometry. Avoid
-+    // another bond-flip search or bond shortening after the biased fit.
-+    eri.removeCollisionsOpenAngles();
-+    eri.removeCollisionsPathAngleExpansion();
-+    const auto acceptable = [&](EmbeddedFrag &previous) {
-+      const auto collisions =
-+          previous.findCollisions(topology, true, false).size();
-+      const auto atomCollisions =
-+          previous.findCollisions(topology, false, false).size();
-+      const auto &before = original.GetEmbeddedAtoms();
-+      const auto &after = eri.GetEmbeddedAtoms();
-+      double change = 0.0, size = 0.0;
-+      for (auto a = before.begin(); a != before.end(); ++a) {
-+        if (mol.getAtomWithIdx(a->first)->getAtomicNum() == 1) continue;
-+        for (auto b = before.begin(); b != a; ++b) {
-+          if (mol.getAtomWithIdx(b->first)->getAtomicNum() == 1) continue;
-+          const auto distance = (a->second.loc - b->second.loc).length();
-+          const auto repaired =
-+              (after.at(a->first).loc - after.at(b->first).loc).length();
-+          change += (repaired - distance) * (repaired - distance);
-+          size += distance * distance;
-+        }
-+      }
-+      // Bound pair-distance RMS change to 15% of the original drawing's
-+      // RMS distance. This is invariant to translation/rotation and keeps
-+      // the sampled 3D-biased shape, even for difficult macrocycles.
-+      const auto repairedCollisions =
-+          eri.findCollisions(topology, true, false).size();
-+      const auto repairedAtomCollisions =
-+          eri.findCollisions(topology, false, false).size();
-+      return !(repairedCollisions >= collisions ||
-+               repairedAtomCollisions > atomCollisions ||
-+               repairedCollisions - repairedAtomCollisions >
-+                   collisions - atomCollisions ||
-+               change > 0.15 * 0.15 * size ||
-+               !preservesDoubleBondStereo(original, eri, mol));
-+    };
-+    auto baseline = original;
-+    if (!acceptable(baseline)) eri = original;
-+    // Check each additional improvement against both the accepted drawing
-+    // and the original shape, retaining earlier repairs if a later trial fails.
-+    for (unsigned int pass = 0; pass < MAX_ANGLE_EXPANSION_ITERS; ++pass) {
-+      auto previous = eri;
-+      if (previous.findCollisions(topology, true, false).empty()) break;
-+      eri.removeCollisionsPathAngleExpansion(true);
-+      if (!acceptable(previous)) {
-+        eri = previous;
-+        break;
-+      }
-+    }
-+  }
-+}
-+
-+// Keep the sampled drawing frame when a different ring embedding is needed.
-+void alignFragment(EmbeddedFrag &fragment, const EmbeddedFrag &reference) {
-+  RDGeom::Point2D from(0, 0), to(0, 0);
-+  const auto &points = fragment.GetEmbeddedAtoms();
-+  const auto &target = reference.GetEmbeddedAtoms();
-+  for (const auto &atom : points) {
-+    from += atom.second.loc;
-+    to += target.at(atom.first).loc;
-+  }
-+  from /= static_cast<double>(points.size());
-+  to /= static_cast<double>(points.size());
-+  double dot = 0.0, cross = 0.0;
-+  for (const auto &atom : points) {
-+    const auto p = atom.second.loc - from;
-+    const auto q = target.at(atom.first).loc - to;
-+    dot += p.x * q.x + p.y * q.y;
-+    cross += p.x * q.y - p.y * q.x;
-+  }
-+  RDGeom::Transform2D rotation;
-+  rotation.SetTransform(from, std::atan2(cross, dot));
-+  fragment.Transform(rotation);
-+  fragment.Translate(to - from);
-+}
-+}  // namespace
-+
- unsigned int compute2DCoordsMimicDistMat(
-     RDKit::ROMol &mol, const DOUBLE_SMART_PTR *dmat, bool canonOrient,
-     bool clearConfs, double weightDistMat, unsigned int nFlipsPerSample,
--    unsigned int nSamples, int sampleSeed, bool permuteDeg4Nodes, bool) {
--  // storage for pieces of a molecule/s that are embedded in 2D
-+    unsigned int nSamples, int sampleSeed, bool permuteDeg4Nodes, bool,
-+    bool repairCollisions) {
-   std::list<EmbeddedFrag> efrags;
-   computeInitialCoords(mol, nullptr, efrags, false);
--
--  // now perform random flips of rotatable bonds so that we can sample the space
--  // and try to mimic the distances in dmat
--  std::list<EmbeddedFrag>::iterator eri;
--  for (auto &eri : efrags) {
--    eri.randomSampleFlipsAndPermutations(nFlipsPerSample, nSamples, sampleSeed,
--                                         dmat, weightDistMat, permuteDeg4Nodes);
--  }
--  if (canonOrient && efrags.size()) {
--    // canonicalize the orientation of the fragment so that the
--    // longest axes fall along the x-axis etc.
--    for (auto &eri : efrags) {
--      eri.canonicalizeOrientation();
--    }
--  }
--
-+  for (auto &fragment : efrags) {
-+    fragment.randomSampleFlipsAndPermutations(nFlipsPerSample, nSamples,
-+                                              sampleSeed, dmat, weightDistMat,
-+                                              permuteDeg4Nodes);
-+    if (canonOrient) fragment.canonicalizeOrientation();
-+    if (repairCollisions) repairLocalCollisions(fragment, mol);
-+  }
-+  if (repairCollisions) {
-+    const auto topology = RDKit::MolOps::getDistanceMat(mol);
-+    std::list<EmbeddedFrag> templates;
-+    std::unique_ptr<RDKit::ROMol> standard, coordgen;
-+    for (auto &fragment : efrags) {
-+      auto bestCollisions =
-+          fragment.findCollisions(topology, true, false).size();
-+      if (!bestCollisions) continue;
-+      const auto original = fragment;
-+      auto bestCost =
-+          fragment.mimicDistMatAndDensityCostFunc(dmat, weightDistMat);
-+      const auto consider = [&](EmbeddedFrag trial) {
-+        trial.randomSampleFlipsAndPermutations(nFlipsPerSample, nSamples,
-+                                               sampleSeed, dmat, weightDistMat,
-+                                               permuteDeg4Nodes, true);
-+        repairLocalCollisions(trial, mol);
-+        if (!preservesDoubleBondStereo(original, trial, mol)) return;
-+        const auto collisions =
-+            trial.findCollisions(topology, true, false).size();
-+        const auto cost =
-+            trial.mimicDistMatAndDensityCostFunc(dmat, weightDistMat);
-+        if (collisions < bestCollisions ||
-+            (collisions == bestCollisions && cost < bestCost)) {
-+          fragment = trial;
-+          bestCollisions = collisions;
-+          bestCost = cost;
-+        }
-+      };
-+      // Only residual collisions enter the broader search. Clarity takes
-+      // priority here; among equally clear candidates the requested 3D bias
-+      // still decides.
-+      consider(fragment);
-+      if (bestCollisions) {
-+        if (templates.empty())
-+          computeInitialCoords(mol, nullptr, templates, true);
-+        for (const auto &candidate : templates) {
-+          if (candidate.GetEmbeddedAtoms().count(
-+                  original.GetEmbeddedAtoms().begin()->first))
-+            consider(candidate);
-+        }
-+      }
-+      if (bestCollisions) {
-+        if (!standard) {
-+          standard = std::make_unique<RDKit::ROMol>(mol);
-+          compute2DCoords(*standard, nullptr, false, true, 0, 0, 0, false, true,
-+                          true);
-+        }
-+        RDGeom::INT_POINT2D_MAP positions;
-+        for (const auto &atom : original.GetEmbeddedAtoms()) {
-+          const auto &point = standard->getConformer().getAtomPos(atom.first);
-+          positions[atom.first] = RDGeom::Point2D(point.x, point.y);
-+        }
-+        consider(EmbeddedFrag(&mol, positions, false));
-+      }
-+#ifdef RDK_BUILD_COORDGEN_SUPPORT
-+      if (bestCollisions) {
-+        if (!coordgen) {
-+          coordgen = std::make_unique<RDKit::ROMol>(mol);
-+          RDKit::CoordGen::CoordGenParams params;
-+          params.coordgenScaling = 50.0 / BOND_LEN;
-+          RDKit::CoordGen::addCoords(*coordgen, &params);
-+        }
-+        RDGeom::INT_POINT2D_MAP positions;
-+        for (const auto &atom : original.GetEmbeddedAtoms()) {
-+          const auto &point = coordgen->getConformer().getAtomPos(atom.first);
-+          positions[atom.first] = RDGeom::Point2D(point.x, point.y);
-+        }
-+        consider(EmbeddedFrag(&mol, positions, false));
-+      }
-+#endif
-+      alignFragment(fragment, original);
-+    }
-+  }
-   DepictorLocal::_shiftCoords(efrags);
--  // create a conformation on the molecule and copy the coordinates
-   return copyCoordinate(mol, efrags, clearConfs);
- }
-
-diff --git a/Code/GraphMol/Depictor/RDDepictor.h b/Code/GraphMol/Depictor/RDDepictor.h
---- a/Code/GraphMol/Depictor/RDDepictor.h
-+++ b/Code/GraphMol/Depictor/RDDepictor.h
-@@ -199,6 +199,12 @@
-   \param forceRDKit - use RDKit to generate coordinates even if
-         preferCoordGen is set to true
-
-+  \param repairCollisions - first try bounded local angle adjustments, then
-+  resample unresolved fragments using ring templates and standard depictions.
-+  Prefer fewer collisions, then the requested distance/density objective;
-+  preserve defined alkene stereo and align repairs to the sampled frame.
-+  False retains the original sampled layout.
-+
-   \return ID of the conformation added to the molecule containing the
-   2D coordinates
-
-@@ -208,7 +214,8 @@
-     RDKit::ROMol &mol, const DOUBLE_SMART_PTR *dmat = nullptr,
-     bool canonOrient = true, bool clearConfs = true, double weightDistMat = 0.5,
-     unsigned int nFlipsPerSample = 3, unsigned int nSamples = 100,
--    int sampleSeed = 25, bool permuteDeg4Nodes = true, bool forceRDKit = false);
-+    int sampleSeed = 25, bool permuteDeg4Nodes = true, bool forceRDKit = false,
-+    bool repairCollisions = false);
-
- struct RDKIT_DEPICTOR_EXPORT ConstrainedDepictionParams {
-   //! if false (default), a DepictException is thrown if the molecule
 diff --git a/Code/GraphMol/Depictor/EmbeddedFrag.cpp b/Code/GraphMol/Depictor/EmbeddedFrag.cpp
+index 93a08c2..57a726d 100644
 --- a/Code/GraphMol/Depictor/EmbeddedFrag.cpp
 +++ b/Code/GraphMol/Depictor/EmbeddedFrag.cpp
 @@ -21,6 +21,7 @@
@@ -261,9 +10,9 @@ diff --git a/Code/GraphMol/Depictor/EmbeddedFrag.cpp b/Code/GraphMol/Depictor/Em
  #include <ranges>
  #include <unordered_map>
  #include <unordered_set>
-@@ -72,7 +73,8 @@
+@@ -72,7 +73,8 @@ EmbeddedFrag::EmbeddedFrag(const RDKit::ROMol *mol,
  }
-
+ 
  EmbeddedFrag::EmbeddedFrag(const RDKit::ROMol *mol,
 -                           const RDGeom::INT_POINT2D_MAP &coordMap) {
 +                           const RDGeom::INT_POINT2D_MAP &coordMap,
@@ -271,7 +20,7 @@ diff --git a/Code/GraphMol/Depictor/EmbeddedFrag.cpp b/Code/GraphMol/Depictor/Em
    // constructor of a case where the user specifies the coordinates for a
    // portion of the atoms in the molecule - we will use these coordinates
    // blindly without testing for any kind of correctness - user is GOD :)
-@@ -94,7 +96,7 @@
+@@ -94,7 +96,7 @@ EmbeddedFrag::EmbeddedFrag(const RDKit::ROMol *mol,
      CHECK_INVARIANT(aid < na, "");
      EmbeddedAtom eatom(aid, cri.second);
      eatom.neighs.clear();
@@ -280,20 +29,110 @@ diff --git a/Code/GraphMol/Depictor/EmbeddedFrag.cpp b/Code/GraphMol/Depictor/Em
      d_eatoms[aid] = eatom;
      d_done = false;
    }
-@@ -1635,7 +1637,8 @@
-
+@@ -1534,52 +1536,24 @@ PAIR_I_I _findFarthestPair(unsigned int beg1, unsigned int end1,
+   return maxPr.second;
+ }
+ 
+-void EmbeddedFrag::computeDistMat(DOUBLE_SMART_PTR &dmat) {
+-  auto dmatPtr = dmat.get();
+-  for (auto efi = d_eatoms.begin(); efi != d_eatoms.end(); ++efi) {
+-    auto pti = efi->second.loc;
+-    auto ai = efi->first;
+-    for (auto efj = d_eatoms.begin(); efj != efi; ++efj) {
+-      auto ptj = efj->second.loc;
+-      auto aj = efj->first;
+-      ptj -= pti;
+-      if (ai < aj) {
+-        std::swap(ai, aj);
+-      }
+-      dmatPtr[(ai * (ai - 1) / 2) + aj] = ptj.length();
+-    }
+-  }
+-}
+-
+ double EmbeddedFrag::mimicDistMatAndDensityCostFunc(
+     const DOUBLE_SMART_PTR *dmat, double mimicDmatWt) {
+-  const double *ddata;
+-  if (dmat) {
+-    ddata = dmat->get();
+-  } else {
+-    ddata = nullptr;
+-  }
+-  auto na = dp_mol->getNumAtoms();
+-  if (na < 2) {
+-    return 0;
+-  }
+-  auto dsize = na * (na - 1) / 2;
+-  auto *ddata2D = new double[dsize];
+-  DOUBLE_SMART_PTR dmat2D(ddata2D);
+-  this->computeDistMat(dmat2D);
+-  double res1 = 0.0;
+-  double res2 = 0.0;
+-  for (auto i = 0u; i < dsize; ++i) {
+-    auto d = ddata2D[i];
+-    auto d2 = d * d;
+-    if (d2 > 1.e-3) {
+-      res1 += 1.0 / d2;
+-    } else {
+-      res1 += 1000.0;
+-    }
+-    if (ddata && (ddata[i] >= 0.0)) {
+-      auto dd = d - ddata[i];
+-      res2 += dd * dd;
++  const auto *reference = dmat ? dmat->get() : nullptr;
++  double density = 0.0;
++  double distanceError = 0.0;
++  // Only score pairs in this fragment. Other entries in the molecule-wide
++  // distance matrix have no counterpart in this embedding.
++  for (auto atom = d_eatoms.begin(); atom != d_eatoms.end(); ++atom) {
++    const size_t index = atom->first;
++    const auto row = index < 2 ? 0 : index * (index - 1) / 2;
++    for (auto other = d_eatoms.begin(); other != atom; ++other) {
++      const auto distance = (atom->second.loc - other->second.loc).length();
++      const auto squared = distance * distance;
++      density += squared > 1.e-3 ? 1.0 / squared : 1000.0;
++      if (reference && reference[row + other->first] >= 0.0) {
++        const auto difference = distance - reference[row + other->first];
++        distanceError += difference * difference;
++      }
+     }
+   }
+ 
+@@ -1590,7 +1564,7 @@ double EmbeddedFrag::mimicDistMatAndDensityCostFunc(
+     wt = 0.0;
+   }
+ 
+-  return ((1.0 - wt) * res1) + (wt * res2);
++  return (1.0 - wt) * density + wt * distanceError;
+ }
+ 
+ // Permute the bonds at a degree 4 node
+@@ -1635,7 +1609,8 @@ void EmbeddedFrag::permuteBonds(unsigned int aid, unsigned int aid1,
+ 
  void EmbeddedFrag::randomSampleFlipsAndPermutations(
      unsigned int nBondsPerSample, unsigned int nSamples, int seed,
 -    const DOUBLE_SMART_PTR *dmat, double mimicDmatWt, bool permuteDeg4Nodes) {
 +    const DOUBLE_SMART_PTR *dmat, double mimicDmatWt, bool permuteDeg4Nodes,
-+    bool minimizeCollisions) {
++    bool minimizeCollisions, RDKit::rng_type *localGenerator) {
    PRECONDITION(dp_mol, "");
-
+ 
    const auto &allRotBonds = getAllRotatableBonds(*dp_mol);
-@@ -1705,6 +1708,10 @@
-
+@@ -1696,15 +1671,20 @@ void EmbeddedFrag::randomSampleFlipsAndPermutations(
+     return;
+   }
+ 
+-  auto &generator = RDKit::getRandomGenerator();
++  auto &generator = localGenerator ? *localGenerator : RDKit::getRandomGenerator();
+   if (seed > 0) {
+     generator.seed(seed);
+   }
+   RDKit::uniform_int dist(0, nt - 1);
+   RDKit::int_source_type intRandomSrc(generator, dist);
++  RDKit::double_source_type doubleRandomSrc(generator, RDKit::uniform_double(0.0, 1.0));
+ 
    RDGeom::INT_POINT2D_MAP bestCrdMap;
-   auto bestDens = this->mimicDistMatAndDensityCostFunc(dmat, mimicDmatWt);
+-  auto bestDens = this->mimicDistMatAndDensityCostFunc(dmat, mimicDmatWt);
++  auto bestCost = mimicDistMatAndDensityCostFunc(dmat, mimicDmatWt);
 +  const auto topology =
 +      minimizeCollisions ? RDKit::MolOps::getDistanceMat(*dp_mol) : nullptr;
 +  auto bestCollisions =
@@ -301,41 +140,60 @@ diff --git a/Code/GraphMol/Depictor/EmbeddedFrag.cpp b/Code/GraphMol/Depictor/Em
    for (const auto &efi : d_eatoms) {
      bestCrdMap[efi.first] = efi.second.loc;
    }
-@@ -1744,7 +1751,11 @@
+@@ -1728,7 +1708,7 @@ void EmbeddedFrag::randomSampleFlipsAndPermutations(
+         auto bndPairs = findBondsPairsToPermuteDeg4(
+             d_eatoms.at(ai).loc, deg4NbrBids.at(d4i), nbrLocs);
+ 
+-        auto rval = RDKit::getRandomVal();
++        auto rval = doubleRandomSrc();
+         unsigned int fbi = 0;
+         if (rval > 0.5) {
+           fbi = 1;
+@@ -1742,10 +1722,15 @@ void EmbeddedFrag::randomSampleFlipsAndPermutations(
+     }
+ 
      // compute the density of the structure and check if it improved
-     auto density = this->mimicDistMatAndDensityCostFunc(dmat, mimicDmatWt);
-     // if (density < bestDens) {
+-    auto density = this->mimicDistMatAndDensityCostFunc(dmat, mimicDmatWt);
+-    // if (density < bestDens) {
 -    if (bestDens - density > 1e-4) {
+-      bestDens = density;
 +    const auto collisions =
 +        minimizeCollisions ? findCollisions(topology, true, false).size() : 0;
-+    if (collisions < bestCollisions ||
-+        (collisions == bestCollisions && bestDens - density > 1e-4)) {
++    if (collisions > bestCollisions) {
++      continue;
++    }
++    const auto cost = mimicDistMatAndDensityCostFunc(dmat, mimicDmatWt);
++    if (collisions < bestCollisions || bestCost - cost > 1e-4) {
 +      bestCollisions = collisions;
-       bestDens = density;
++      bestCost = cost;
        for (const auto &efi : d_eatoms) {
          bestCrdMap[efi.first] = efi.second.loc;
-@@ -2521,7 +2532,8 @@
+       }
+@@ -2521,7 +2506,8 @@ bool EmbeddedFrag::openAngleByIncrement(unsigned int prevAtom,
    return true;
  }
-
+ 
 -void EmbeddedFrag::removeCollisionsPathAngleExpansion() {
 +void EmbeddedFrag::removeCollisionsPathAngleExpansion(
 +    bool singleAngleFallback) {
    //
    // Path Angle Expansion collision resolution
    //
-@@ -2669,6 +2681,7 @@
-
+@@ -2669,6 +2655,10 @@ void EmbeddedFrag::removeCollisionsPathAngleExpansion() {
+ 
      // Try expanding each angle by one increment
      bool anyExpanded = false;
-+    const auto savedAngleTotals = angleTotals[canonicalCollision(collision)];
-
++    const auto collisionKey = canonicalCollision(collision);
++    const auto savedAngleTotals = singleAngleFallback
++                                      ? angleTotals[collisionKey]
++                                      : std::unordered_map<unsigned int, double>();
+ 
      for (auto pos : expandablePositions) {
        auto centerAtom = pathVec[pos];
-@@ -2713,9 +2726,68 @@
+@@ -2713,9 +2703,67 @@ void EmbeddedFrag::removeCollisionsPathAngleExpansion() {
          ea.second.loc = savedPositions[ea.first];
        }
-
+ 
 -      // Clear rotation tracking for this collision and give up on it
 -      angleTotals.erase(canonicalCollision(collision));
 -      skippedCollisions.insert(canonicalCollision(collision));
@@ -388,10 +246,9 @@ diff --git a/Code/GraphMol/Depictor/EmbeddedFrag.cpp b/Code/GraphMol/Depictor/Em
 +          }
 +        }
 +        d_eatoms = bestAtoms;
-+        angleTotals[canonicalCollision(collision)] = savedAngleTotals;
++        angleTotals[collisionKey] = savedAngleTotals;
 +        if (repaired) {
-+          angleTotals[canonicalCollision(collision)][bestCenter] +=
-+              bestIncrement;
++          angleTotals[collisionKey][bestCenter] += bestIncrement;
 +          // Let the caller validate global shape and stereo before further
 +          // edits.
 +          return;
@@ -401,13 +258,22 @@ diff --git a/Code/GraphMol/Depictor/EmbeddedFrag.cpp b/Code/GraphMol/Depictor/Em
 +        angleTotals.erase(canonicalCollision(collision));
 +        skippedCollisions.insert(canonicalCollision(collision));
 +      }
-
+ 
        // OPTIMIZATION: Only recompute if we reverted
        dmat = RDKit::MolOps::getDistanceMat(*dp_mol);
 diff --git a/Code/GraphMol/Depictor/EmbeddedFrag.h b/Code/GraphMol/Depictor/EmbeddedFrag.h
+index 7bc6e37..61e7629 100644
 --- a/Code/GraphMol/Depictor/EmbeddedFrag.h
 +++ b/Code/GraphMol/Depictor/EmbeddedFrag.h
-@@ -180,8 +180,8 @@
+@@ -12,6 +12,7 @@
+ #define RD_EMBEDDED_FRAG_H
+ 
+ #include <RDGeneral/types.h>
++#include <RDGeneral/utils.h>
+ #include <Geometry/Transform2D.h>
+ #include <Geometry/point.h>
+ #include "DepictUtils.h"
+@@ -180,8 +181,8 @@ class RDKIT_DEPICTOR_EXPORT EmbeddedFrag {
         this again depends on  atoms properly so that new neighbors can be added
         to them
    */
@@ -415,25 +281,295 @@ diff --git a/Code/GraphMol/Depictor/EmbeddedFrag.h b/Code/GraphMol/Depictor/Embe
 -               const RDGeom::INT_POINT2D_MAP &coordMap);
 +  EmbeddedFrag(const RDKit::ROMol *mol, const RDGeom::INT_POINT2D_MAP &coordMap,
 +               bool fixed = true);
-
+ 
    //! Initializer from a set of fused rings
    /*!
-@@ -350,7 +350,8 @@
+@@ -338,7 +339,6 @@ class RDKIT_DEPICTOR_EXPORT EmbeddedFrag {
+                                        bool includeBonds = true,
+                                        bool includeBondedAtoms = true);
+ 
+-  void computeDistMat(DOUBLE_SMART_PTR &dmat);
+ 
+   double mimicDistMatAndDensityCostFunc(const DOUBLE_SMART_PTR *dmat,
+                                         double mimicDmatWt);
+@@ -350,7 +350,9 @@ class RDKIT_DEPICTOR_EXPORT EmbeddedFrag {
                                          int seed = 100,
                                          const DOUBLE_SMART_PTR *dmat = nullptr,
                                          double mimicDmatWt = 0.0,
 -                                        bool permuteDeg4Nodes = false);
 +                                        bool permuteDeg4Nodes = false,
-+                                        bool minimizeCollisions = false);
-
++                                        bool minimizeCollisions = false,
++                                        RDKit::rng_type *localGenerator = nullptr);
+ 
    //! Remove collisions in a structure by flipping rotatable bonds and spiro centers
    //! along the shortest path between two colliding atoms
-@@ -369,7 +370,7 @@
+@@ -369,7 +371,7 @@ class RDKIT_DEPICTOR_EXPORT EmbeddedFrag {
    //! Runs after bond flipping, angle opening, and bond shortening.
    //! Only expands angles where the three atoms (prev-center-next) are NOT all
    //! in the same ring, preserving ring geometry while allowing ring-chain expansion.
 -  void removeCollisionsPathAngleExpansion();
 +  void removeCollisionsPathAngleExpansion(bool singleAngleFallback = false);
-
+ 
    //! helpers functions to
-
+ 
+diff --git a/Code/GraphMol/Depictor/RDDepictor.cpp b/Code/GraphMol/Depictor/RDDepictor.cpp
+index ff03a50..000e906 100644
+--- a/Code/GraphMol/Depictor/RDDepictor.cpp
++++ b/Code/GraphMol/Depictor/RDDepictor.cpp
+@@ -681,31 +681,212 @@ unsigned int compute2DCoords(RDKit::ROMol &mol,
+ 
+   \param sampleSeed - seed for the random sampling process
+ */
++namespace {
++bool preservesDoubleBondStereo(const EmbeddedFrag &reference,
++                               const EmbeddedFrag &candidate,
++                               const RDKit::ROMol &mol) {
++  const auto &before = reference.GetEmbeddedAtoms();
++  const auto &after = candidate.GetEmbeddedAtoms();
++  for (const auto bond : mol.bonds()) {
++    if (bond->getStereo() <= RDKit::Bond::STEREOANY ||
++        bond->getStereo() > RDKit::Bond::STEREOTRANS ||
++        bond->getStereoAtoms().size() != 2 ||
++        !before.count(bond->getBeginAtomIdx()) ||
++        !before.count(bond->getEndAtomIdx()))
++      continue;
++    // A complete connected fragment also contains both stereo substituents.
++    const auto sideProduct = [&](const auto &atoms) {
++      const auto a = atoms.at(bond->getBeginAtomIdx()).loc;
++      const auto axis = atoms.at(bond->getEndAtomIdx()).loc - a;
++      const auto left = atoms.at(bond->getStereoAtoms()[0]).loc - a;
++      const auto right = atoms.at(bond->getStereoAtoms()[1]).loc - a;
++      return (axis.x * left.y - axis.y * left.x) *
++             (axis.x * right.y - axis.y * right.x);
++    };
++    if (sideProduct(before) * sideProduct(after) <= 0) return false;
++  }
++  return true;
++}
++
++void repairLocalCollisions(EmbeddedFrag &fragment, const RDKit::ROMol &mol) {
++  const auto topology = RDKit::MolOps::getDistanceMat(mol);
++  if (fragment.findCollisions(topology, true, false).empty()) {
++    return;
++  }
++  const auto original = fragment;
++  // Local angle changes preserve bond lengths and ring geometry. Avoid
++  // another bond-flip search or bond shortening after the biased fit.
++  fragment.removeCollisionsOpenAngles();
++  fragment.removeCollisionsPathAngleExpansion();
++  const auto acceptable = [&](EmbeddedFrag &previous) {
++    const auto collisions =
++        previous.findCollisions(topology, true, false).size();
++    const auto repairedCollisions =
++        fragment.findCollisions(topology, true, false).size();
++    if (repairedCollisions >= collisions) {
++      return false;
++    }
++    const auto atomCollisions =
++        previous.findCollisions(topology, false, false).size();
++    const auto repairedAtomCollisions =
++        fragment.findCollisions(topology, false, false).size();
++    if (repairedAtomCollisions > atomCollisions ||
++        repairedCollisions - repairedAtomCollisions >
++            collisions - atomCollisions) {
++      return false;
++    }
++    const auto &before = original.GetEmbeddedAtoms();
++    const auto &after = fragment.GetEmbeddedAtoms();
++    double change = 0.0, size = 0.0;
++    for (auto a = before.begin(); a != before.end(); ++a) {
++      if (mol.getAtomWithIdx(a->first)->getAtomicNum() == 1) continue;
++      for (auto b = before.begin(); b != a; ++b) {
++        if (mol.getAtomWithIdx(b->first)->getAtomicNum() == 1) continue;
++        const auto distance = (a->second.loc - b->second.loc).length();
++        const auto repaired =
++            (after.at(a->first).loc - after.at(b->first).loc).length();
++        change += (repaired - distance) * (repaired - distance);
++        size += distance * distance;
++      }
++    }
++    // Bound pair-distance RMS change to 15% of the original drawing's
++    // RMS distance. This is invariant to translation/rotation and keeps
++    // the sampled 3D-biased shape, even for difficult macrocycles.
++    constexpr double maxRelativeRmsChange = 0.15;
++    return change <= maxRelativeRmsChange * maxRelativeRmsChange * size &&
++           preservesDoubleBondStereo(original, fragment, mol);
++  };
++  auto baseline = original;
++  if (!acceptable(baseline)) fragment = original;
++  // Check each additional improvement against both the accepted drawing
++  // and the original shape, retaining earlier repairs if a later trial fails.
++  for (unsigned int pass = 0; pass < MAX_ANGLE_EXPANSION_ITERS; ++pass) {
++    auto previous = fragment;
++    if (previous.findCollisions(topology, true, false).empty()) break;
++    fragment.removeCollisionsPathAngleExpansion(true);
++    if (!acceptable(previous)) {
++      fragment = previous;
++      break;
++    }
++  }
++}
++
++// Keep the sampled drawing frame when a different ring embedding is needed.
++void alignFragment(EmbeddedFrag &fragment, const EmbeddedFrag &reference) {
++  RDGeom::Point2D from(0, 0), to(0, 0);
++  const auto &points = fragment.GetEmbeddedAtoms();
++  const auto &target = reference.GetEmbeddedAtoms();
++  for (const auto &atom : points) {
++    from += atom.second.loc;
++    to += target.at(atom.first).loc;
++  }
++  from /= static_cast<double>(points.size());
++  to /= static_cast<double>(points.size());
++  double dot = 0.0, cross = 0.0;
++  for (const auto &atom : points) {
++    const auto p = atom.second.loc - from;
++    const auto q = target.at(atom.first).loc - to;
++    dot += p.x * q.x + p.y * q.y;
++    cross += p.x * q.y - p.y * q.x;
++  }
++  RDGeom::Transform2D rotation;
++  rotation.SetTransform(from, std::atan2(cross, dot));
++  fragment.Transform(rotation);
++  fragment.Translate(to - from);
++}
++}  // namespace
++
+ unsigned int compute2DCoordsMimicDistMat(
+     RDKit::ROMol &mol, const DOUBLE_SMART_PTR *dmat, bool canonOrient,
+     bool clearConfs, double weightDistMat, unsigned int nFlipsPerSample,
+-    unsigned int nSamples, int sampleSeed, bool permuteDeg4Nodes, bool) {
+-  // storage for pieces of a molecule/s that are embedded in 2D
++    unsigned int nSamples, int sampleSeed, bool permuteDeg4Nodes, bool,
++    bool repairCollisions) {
+   std::list<EmbeddedFrag> efrags;
+   computeInitialCoords(mol, nullptr, efrags, false);
+-
+-  // now perform random flips of rotatable bonds so that we can sample the space
+-  // and try to mimic the distances in dmat
+-  std::list<EmbeddedFrag>::iterator eri;
+-  for (auto &eri : efrags) {
+-    eri.randomSampleFlipsAndPermutations(nFlipsPerSample, nSamples, sampleSeed,
+-                                         dmat, weightDistMat, permuteDeg4Nodes);
+-  }
+-  if (canonOrient && efrags.size()) {
+-    // canonicalize the orientation of the fragment so that the
+-    // longest axes fall along the x-axis etc.
+-    for (auto &eri : efrags) {
+-      eri.canonicalizeOrientation();
++  // Use the same seeded sequence without perturbing other RDKit operations.
++  RDKit::rng_type generator;
++  auto *localGenerator = repairCollisions && sampleSeed > 0 ? &generator : nullptr;
++  for (auto &fragment : efrags) {
++    fragment.randomSampleFlipsAndPermutations(nFlipsPerSample, nSamples,
++                                              sampleSeed, dmat, weightDistMat,
++                                              permuteDeg4Nodes, false,
++                                              localGenerator);
++    if (canonOrient) fragment.canonicalizeOrientation();
++    if (repairCollisions) repairLocalCollisions(fragment, mol);
++  }
++  if (repairCollisions) {
++    const auto topology = RDKit::MolOps::getDistanceMat(mol);
++    std::list<EmbeddedFrag> templates;
++    std::unique_ptr<RDKit::ROMol> standard, coordgen;
++    for (auto &fragment : efrags) {
++      auto bestCollisions =
++          fragment.findCollisions(topology, true, false).size();
++      if (!bestCollisions) continue;
++      const auto original = fragment;
++      auto bestCost =
++          fragment.mimicDistMatAndDensityCostFunc(dmat, weightDistMat);
++      const auto consider = [&](EmbeddedFrag trial) {
++        trial.randomSampleFlipsAndPermutations(nFlipsPerSample, nSamples,
++                                               sampleSeed, dmat, weightDistMat,
++                                               permuteDeg4Nodes, true,
++                                               localGenerator);
++        repairLocalCollisions(trial, mol);
++        if (!preservesDoubleBondStereo(original, trial, mol)) return;
++        const auto collisions =
++            trial.findCollisions(topology, true, false).size();
++        const auto cost =
++            trial.mimicDistMatAndDensityCostFunc(dmat, weightDistMat);
++        if (collisions < bestCollisions ||
++            (collisions == bestCollisions && cost < bestCost)) {
++          fragment = trial;
++          bestCollisions = collisions;
++          bestCost = cost;
++        }
++      };
++      const auto fromConformer = [&](const RDKit::Conformer &conformer) {
++        RDGeom::INT_POINT2D_MAP positions;
++        for (const auto &atom : original.GetEmbeddedAtoms()) {
++          const auto &point = conformer.getAtomPos(atom.first);
++          positions[atom.first] = RDGeom::Point2D(point.x, point.y);
++        }
++        return EmbeddedFrag(&mol, positions, false);
++      };
++      // Only residual collisions enter the broader search. Clarity takes
++      // priority here; among equally clear candidates the requested 3D bias
++      // still decides.
++      consider(fragment);
++      if (bestCollisions) {
++        if (templates.empty())
++          computeInitialCoords(mol, nullptr, templates, true);
++        for (const auto &candidate : templates) {
++          if (candidate.GetEmbeddedAtoms().count(
++                  original.GetEmbeddedAtoms().begin()->first))
++            consider(candidate);
++        }
++      }
++      if (bestCollisions) {
++        if (!standard) {
++          standard = std::make_unique<RDKit::ROMol>(mol);
++          compute2DCoords(*standard, nullptr, false, true, 0, 0, 0, false, true,
++                          true);
++        }
++        consider(fromConformer(standard->getConformer()));
++      }
++#ifdef RDK_BUILD_COORDGEN_SUPPORT
++      if (bestCollisions) {
++        if (!coordgen) {
++          coordgen = std::make_unique<RDKit::ROMol>(mol);
++          RDKit::CoordGen::CoordGenParams params;
++          params.coordgenScaling = 50.0 / BOND_LEN;
++          RDKit::CoordGen::addCoords(*coordgen, &params);
++        }
++        consider(fromConformer(coordgen->getConformer()));
++      }
++#endif
++      alignFragment(fragment, original);
+     }
+   }
+-
+   DepictorLocal::_shiftCoords(efrags);
+-  // create a conformation on the molecule and copy the coordinates
+   return copyCoordinate(mol, efrags, clearConfs);
+ }
+ 
+diff --git a/Code/GraphMol/Depictor/RDDepictor.h b/Code/GraphMol/Depictor/RDDepictor.h
+index 9208467..53c700d 100644
+--- a/Code/GraphMol/Depictor/RDDepictor.h
++++ b/Code/GraphMol/Depictor/RDDepictor.h
+@@ -199,6 +199,12 @@ RDKIT_DEPICTOR_EXPORT unsigned int compute2DCoords(
+   \param forceRDKit - use RDKit to generate coordinates even if
+         preferCoordGen is set to true
+ 
++  \param repairCollisions - first try bounded local angle adjustments, then
++  resample unresolved fragments using ring templates and standard depictions.
++  Prefer fewer collisions, then the requested distance/density objective;
++  preserve defined alkene stereo and align repairs to the sampled frame.
++  False retains the original sampled layout.
++
+   \return ID of the conformation added to the molecule containing the
+   2D coordinates
+ 
+@@ -208,7 +214,8 @@ RDKIT_DEPICTOR_EXPORT unsigned int compute2DCoordsMimicDistMat(
+     RDKit::ROMol &mol, const DOUBLE_SMART_PTR *dmat = nullptr,
+     bool canonOrient = true, bool clearConfs = true, double weightDistMat = 0.5,
+     unsigned int nFlipsPerSample = 3, unsigned int nSamples = 100,
+-    int sampleSeed = 25, bool permuteDeg4Nodes = true, bool forceRDKit = false);
++    int sampleSeed = 25, bool permuteDeg4Nodes = true, bool forceRDKit = false,
++    bool repairCollisions = false);
+ 
+ struct RDKIT_DEPICTOR_EXPORT ConstrainedDepictionParams {
+   //! if false (default), a DepictException is thrown if the molecule

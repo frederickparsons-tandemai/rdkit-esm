@@ -1,6 +1,6 @@
 # Building `RDKit_minimal.wasm`
 
-`MinimalLib/dist/RDKit_minimal.{js,wasm}` is RDKit's official MinimalLib build plus a small set of extra C++ functions for force fields and conformer generation (`run_forcefield`, `generate_conformers`), the `biasTo3D` molecule drawing option, and explicit `atomMap` correspondence for constrained 2D depiction. This folder contains everything needed to rebuild it from a pinned RDKit commit with RDKit's own Docker build.
+`MinimalLib/dist/RDKit_minimal.{js,wasm}` is RDKit's official MinimalLib build plus a small set of extra C++ functions for force fields and conformer generation (`run_forcefield`, `generate_conformers`), the SVG-only `biasTo3D` drawing option, and explicit `atomMap` correspondence for constrained 2D depiction. This folder contains everything needed to rebuild it from a pinned RDKit commit with RDKit's own Docker build.
 
 You only need this when upgrading RDKit or changing the extras. Day-to-day work (`pnpm test`, `pnpm build`) uses the committed files in `MinimalLib/dist/`.
 
@@ -121,22 +121,23 @@ Artifacts end up in `Code/MinimalLib/build/` of that tree.
 | `0003-inline-header-string-tables.patch` | Makes the string tables in `SubstanceGroup.h` and `QueryOps.h` `inline const`. As plain `const` namespace-scope globals in a header, every RDKit source file that includes `ROMol.h` got its own copy and startup initializer (157 copies, ~600 kB of code). No behavior change; a candidate for upstreaming.                                                                                                                                                                                   |
 | `0005-drop-npm-publish-check.patch`      | Removes the `rdkit_test` service from `docker/docker_compose_build_minimallib.yml`. Since RDKit 2026.09.2 it runs `npm pack` and `npm publish --dry-run` on the build output, which fails for any RDKit version already on npm, i.e. every release tag. We don't publish RDKit's package, and RDKit's `tests.js` still runs in `03_build.Dockerfile`.                                                                                                                                           |
 | `0006-export-es6.patch`                  | Adds `-s EXPORT_ES6=1` so `RDKit_minimal.js` is an ES module (`export default initRDKitModule`). The CommonJS glue called `require` and read `__dirname` in Node, which fail once it is bundled into this ESM package; the ES6 glue creates its own `require` with `createRequire(import.meta.url)`. RDKit's version step and `tests.js` load the glue with `require()`, so they now take `.default` (Node ≥ 22.12 loads an ES module with `require()` as long as it has no top-level `await`). |
-| `0007-bias-3d-depiction.patch`           | Adds `biasTo3D` to molecule drawing details. Boolean `true` uses `generateDepictionMatching3DStructure`; an object uses `compute2DCoordsMimicDistMat` with tunable heavy-atom distances and FLEV sampling defaults. Both modify only a drawing copy and regenerate wedges from stereochemistry.                                                                                                                                                                                                 |
+| `0007-bias-3d-depiction.patch`           | Adds SVG-only `biasTo3D: true` using `compute2DCoordsMimicDistMat` with fixed FLEV settings and collision repair. Changes only a drawing copy and regenerates wedges from stereochemistry.                                                                                                                                                                                                                                                                                                      |
 
-The final two patches extend depiction rather than the force-field extras:
+The remaining three patches handle collision repair and explicit atom mapping.
 
-| Patch                                        | What it does                                                                                      |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `0008-mimic-distance-collision-repair.patch` | Adds deterministic local and broader collision repair to distance-biased coordinates.             |
-| `0009-depiction-drawing-repair.patch`        | Adds transparent bridged-ring crossing gaps and clears attached atom labels from unrelated bonds. |
+| Patch                                        | What it does                                                                                                      |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `0008-mimic-distance-collision-repair.patch` | Adds deterministic local and broader collision repair to distance-biased coordinates.                             |
+| `0009-depiction-drawing-repair.patch`        | Adds transparent bridged-ring crossing gaps and clears attached atom labels from unrelated bonds.                 |
 | `0010-explicit-depiction-atom-map.patch`     | Exposes RDKit's explicit constrained-depiction atom mapping, including caller-resolved symmetric correspondences. |
 
 ### Native collision repair for distance-biased drawings
 
 `0008-mimic-distance-collision-repair.patch` adds an opt-in native parameter to
-`compute2DCoordsMimicDistMat`. Object-mode `biasTo3D` enables it by default through
-`0007`; `repairCollisions: false` and the legacy boolean path keep their original
-behavior. Repair has two stages:
+`compute2DCoordsMimicDistMat`. SVG `biasTo3D: true` always enables it through
+`0007`, with fixed weight 0.4, 200 samples, seed 25 and automatic rotatable-bond
+count. RDKit scores atom pairs within each connected fragment. The internal
+native parameter defaults to false for other RDKit callers. Repair has two stages.
 
 1. Open terminal and non-ring path angles. If simultaneous expansion creates a
    new clash, try individual 5, 10 or 15 degree openings. Accept only fewer clashes,
@@ -146,7 +147,7 @@ behavior. Repair has two stages:
 2. Only for unresolved fragments, run the same seeded bond-flip sampler with
    collision count ahead of its distance/density score. If needed, try RDKit ring
    templates, standard RDKit coordinates and CoordGen coordinates. Among equally
-   clear candidates, the requested distance bias decides. Reject alkene stereo
+   clear candidates, the distance bias decides. Reject alkene stereo
    reversals and rigidly align the result to the sampled frame. Ring embeddings
    can change, so the local 15% bound does not apply to this fallback.
 
@@ -158,8 +159,9 @@ original behavior. Restoring RDKit's default ring templates removes the former
 conventional bridged-ring crossings. Two cycles must share a path of at least
 two bonds, both crossing bonds must belong to that bridge, and the crossing must
 be away from atoms. Stereobonds, atom positions and connectivity are untouched.
-The gaps are transparent rather than white overlays, so SVG and canvas drawings
-work on any background. Only the temporary drawing copy opts in through `0007`.
+The gaps are transparent rather than white overlays, so SVG drawings work on any
+background. The SVG drawer enables this behavior through `0007` when
+`biasTo3D` is active.
 
 The same patch extends RDKit's label-orientation search to glyphs that clash with
 unrelated bond strokes, including implicit H labels. It reserves 5% of a bond
@@ -216,6 +218,9 @@ wasm/
     0005-drop-npm-publish-check.patch
     0006-export-es6.patch
     0007-bias-3d-depiction.patch
+    0008-mimic-distance-collision-repair.patch
+    0009-depiction-drawing-repair.patch
+    0010-explicit-depiction-atom-map.patch
   scripts/build-wasm.sh     # build script
   .cache/                   # downloaded RDKit tarballs (gitignored)
 ```
