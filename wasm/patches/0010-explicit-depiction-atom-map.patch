@@ -1,38 +1,55 @@
 diff --git a/Code/MinimalLib/common.h b/Code/MinimalLib/common.h
 --- a/Code/MinimalLib/common.h
 +++ b/Code/MinimalLib/common.h
-@@ -1166,6 +1166,42 @@ std::unique_ptr<ExplicitBitVect> avalon_fp_as_bitvect(
+@@ -1167,6 +1167,59 @@ std::unique_ptr<ExplicitBitVect> avalon_fp_as_bitvect(
  }
  #endif
  
 +namespace {
++// Reads an explicit atomMap of [templateAtomIdx, molAtomIdx] pairs. On failure,
++// logs the reason to rdErrorLog and returns false.
 +bool parse_explicit_atom_map(const bj::value &mapping,
 +                             unsigned int templateSize, unsigned int molSize,
 +                             MatchVectType &match) {
-+  if (!mapping.is_array() || mapping.as_array().empty()) {
++  auto reject = [](const std::string &reason) {
++    BOOST_LOG(rdErrorLog) << "generate_aligned_coords: atomMap " << reason
++                          << std::endl;
 +    return false;
++  };
++  if (!mapping.is_array() || mapping.as_array().empty()) {
++    return reject(
++        "must be a non-empty array of [templateAtomIdx, molAtomIdx] pairs");
 +  }
 +  const auto &entries = mapping.as_array();
-+  if (entries.size() > std::min(templateSize, molSize)) {
-+    return false;
-+  }
 +  std::vector<bool> usedTemplateAtoms(templateSize, false);
 +  std::vector<bool> usedMolAtoms(molSize, false);
 +  match.reserve(entries.size());
-+  for (const auto &entry : entries) {
-+    if (!entry.is_array() || entry.as_array().size() != 2) {
-+      return false;
++  for (std::size_t i = 0; i < entries.size(); ++i) {
++    const auto &entry = entries[i];
++    const auto where = "entry " + std::to_string(i);
++    if (!entry.is_array() || entry.as_array().size() != 2 ||
++        !entry.as_array()[0].is_int64() || !entry.as_array()[1].is_int64()) {
++      return reject(where + " is not a pair of integer atom indices");
 +    }
-+    const auto &pair = entry.as_array();
-+    if (!pair[0].is_int64() || !pair[1].is_int64()) {
-+      return false;
++    const auto templateIndex = entry.as_array()[0].as_int64();
++    const auto molIndex = entry.as_array()[1].as_int64();
++    if (templateIndex < 0 || templateIndex >= templateSize) {
++      return reject(where + ": template atom index " +
++                    std::to_string(templateIndex) + " is out of range (" +
++                    std::to_string(templateSize) + " template atoms)");
 +    }
-+    const auto templateIndex = pair[0].as_int64();
-+    const auto molIndex = pair[1].as_int64();
-+    if (templateIndex < 0 || templateIndex >= templateSize || molIndex < 0 ||
-+        molIndex >= molSize || usedTemplateAtoms[templateIndex] ||
-+        usedMolAtoms[molIndex]) {
-+      return false;
++    if (molIndex < 0 || molIndex >= molSize) {
++      return reject(where + ": molecule atom index " +
++                    std::to_string(molIndex) + " is out of range (" +
++                    std::to_string(molSize) + " molecule atoms)");
++    }
++    if (usedTemplateAtoms[templateIndex]) {
++      return reject(where + ": template atom " + std::to_string(templateIndex) +
++                    " is mapped more than once");
++    }
++    if (usedMolAtoms[molIndex]) {
++      return reject(where + ": molecule atom " + std::to_string(molIndex) +
++                    " is mapped more than once");
 +    }
 +    usedTemplateAtoms[templateIndex] = usedMolAtoms[molIndex] = true;
 +    match.emplace_back(templateIndex, molIndex);
@@ -44,7 +61,7 @@ diff --git a/Code/MinimalLib/common.h b/Code/MinimalLib/common.h
  // If alignOnly is set to true in details_json, original molblock wedging
  // information is preserved, and inverted if needed (in case the rigid-body
  // alignment required a flip around the Z axis).
-@@ -1184,11 +1220,31 @@ std::string generate_aligned_coords(ROMol &mol, const ROMol &templateMol,
+@@ -1185,11 +1238,36 @@ std::string generate_aligned_coords(ROMol &mol, const ROMol &templateMol,
    RDDepict::ConstrainedDepictionParams p;
    bool useCoordGen = false;
    std::string referenceSmarts;
@@ -59,11 +76,16 @@ diff --git a/Code/MinimalLib/common.h b/Code/MinimalLib/common.h
 +    try {
 +      boost::property_tree::read_json(ss, pt);
 +    } catch (const boost::property_tree::json_parser_error &) {
++      BOOST_LOG(rdErrorLog) << "generate_aligned_coords: invalid details JSON"
++                            << std::endl;
 +      return "";
 +    }
 +    if (pt.get_child_optional("atomMap")) {
 +      if (pt.get_child_optional("referenceSmarts") ||
 +          pt.get_child_optional("allowRGroups")) {
++        BOOST_LOG(rdErrorLog) << "generate_aligned_coords: atomMap cannot be "
++                                 "combined with referenceSmarts or allowRGroups"
++                              << std::endl;
 +        return "";
 +      }
 +      // Property trees cannot distinguish numbers from strings. Validate
@@ -80,7 +102,7 @@ diff --git a/Code/MinimalLib/common.h b/Code/MinimalLib/common.h
      LPT_OPT_GET(useCoordGen);
      LPT_OPT_GET(referenceSmarts);
      LPT_OPT_GET2(p, allowRGroups);
-@@ -1209,8 +1265,14 @@ std::string generate_aligned_coords(ROMol &mol, const ROMol &templateMol,
+@@ -1210,8 +1288,14 @@ std::string generate_aligned_coords(ROMol &mol, const ROMol &templateMol,
      }
    }
    try {

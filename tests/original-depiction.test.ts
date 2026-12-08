@@ -356,10 +356,11 @@ describe('test_straighten_depiction', () => {
 describe('test_isotope_labels', () => {
   it('SVG line count increases as more isotope labels are shown', () => {
     using mol = rdkit.getMol('[1*]c1cc([2*])c([3*])c[14c]1')!;
-    const svgIsoDummyIso = mol.getSVG({});
-    const svgNoIsoDummyIso = mol.getSVG({ isotopeLabels: false });
-    const svgIsoNoDummyIso = mol.getSVG({ dummyIsotopeLabels: false });
+    const svgIsoDummyIso = mol.getSVG({ throwOnError: true });
+    const svgNoIsoDummyIso = mol.getSVG({ throwOnError: true, isotopeLabels: false });
+    const svgIsoNoDummyIso = mol.getSVG({ throwOnError: true, dummyIsotopeLabels: false });
     const svgNoIsoNoDummyIso = mol.getSVG({
+      throwOnError: true,
       isotopeLabels: false,
       dummyIsotopeLabels: false,
     });
@@ -480,7 +481,12 @@ M  END`;
 describe('test_return_draw_coords', () => {
   it('returnDrawCoords:true produces a JSON result with drawCoords and svg', () => {
     using mol = rdkit.getMol(CYCLOPROPANE_MB)!;
-    const res = mol.getSVGWithDrawCoords({ width: 300, height: 200, padding: 0.2 });
+    const res = mol.getSVGWithDrawCoords({
+      throwOnError: true,
+      width: 300,
+      height: 200,
+      padding: 0.2,
+    });
     expect(res.drawCoords).toHaveLength(mol.numAtoms);
     expect(res.drawCoords.flat()).toHaveLength(mol.numAtoms * 2);
     expect(res.svg).toBeTypeOf('string');
@@ -488,10 +494,16 @@ describe('test_return_draw_coords', () => {
 
   it('returnDrawCoords with highlight shifts draw coordinates', () => {
     using mol = rdkit.getMol(CYCLOPROPANE_MB)!;
-    const res = mol.getSVGWithDrawCoords({ width: 300, height: 200, padding: 0.2 });
+    const res = mol.getSVGWithDrawCoords({
+      throwOnError: true,
+      width: 300,
+      height: 200,
+      padding: 0.2,
+    });
     const ref = res.drawCoords.flat();
 
     const resHighlight = mol.getSVGWithDrawCoords({
+      throwOnError: true,
       width: 300,
       height: 200,
       padding: 0.2,
@@ -504,10 +516,16 @@ describe('test_return_draw_coords', () => {
 
   it('drawingExtentsInclude ALL:true suppresses coordinate shift from highlight', () => {
     using mol = rdkit.getMol(CYCLOPROPANE_MB)!;
-    const res = mol.getSVGWithDrawCoords({ width: 300, height: 200, padding: 0.2 });
+    const res = mol.getSVGWithDrawCoords({
+      throwOnError: true,
+      width: 300,
+      height: 200,
+      padding: 0.2,
+    });
     const ref = res.drawCoords.flat();
 
     const resHighlight = mol.getSVGWithDrawCoords({
+      throwOnError: true,
       width: 300,
       height: 200,
       padding: 0.2,
@@ -525,12 +543,12 @@ describe('test_return_draw_coords', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('test_generate_aligned_coords', () => {
-  // The raw API returns "" for no match; the wrapper returns { atoms: [], bonds: [] }
-  it('returns empty match when template not found in molecule', () => {
+  // The raw API returns "" for no match; the wrapper returns null
+  it('returns null when template not found in molecule', () => {
     using mol = rdkit.getMol('CCC')!;
     using qmol = rdkit.getMol('CC')!;
     const result = mol.generateAlignedCoords(qmol, { useCoordGen: true });
-    expect(result.atoms).toHaveLength(0);
+    expect(result).toBeNull();
   });
 });
 
@@ -590,7 +608,11 @@ describe('test_generate_aligned_coords_allow_rgroups', () => {
   it('ortho-meta terphenyl aligns 9 atoms to R-group template', () => {
     using templateRef = rdkit.getMol(TEMPLATE_RGROUP_MOLBLOCK)!;
     using mol = rdkit.getMol('c1ccc(-c2ccc(-c3ccccc3)c(-c3ccccc3)c2)cc1')!;
-    const res = mol.generateAlignedCoords(templateRef, { useCoordGen: false, allowRGroups: true });
+    const res = mol.generateAlignedCoords(templateRef, {
+      throwOnError: true,
+      useCoordGen: false,
+      allowRGroups: true,
+    });
     expect(res.atoms).toHaveLength(9);
   });
 
@@ -611,7 +633,7 @@ describe('test_generate_aligned_coords_allow_rgroups', () => {
 
       for (const { smi, expected } of cases) {
         using mol = rdkit.getMol(smi)!;
-        const res = mol.generateAlignedCoords(templateRef, opts);
+        const res = mol.generateAlignedCoords(templateRef, { ...opts, throwOnError: true });
         expect(res.atoms).toHaveLength(expected);
       }
     },
@@ -635,7 +657,7 @@ describe('test_generate_aligned_coords_allow_rgroups', () => {
 
       for (const { smi, expected } of cases) {
         using mol = rdkit.getMol(smi)!;
-        const res = mol.generateAlignedCoords(pyridineRef, opts);
+        const res = mol.generateAlignedCoords(pyridineRef, { ...opts, throwOnError: true });
         expect(res.atoms).toHaveLength(expected);
       }
     },
@@ -701,7 +723,7 @@ M  END
 `;
 
 describe('test_generate_aligned_coords_accept_failure', () => {
-  it('acceptFailure:false — no match returns empty result', () => {
+  it('acceptFailure:false — no match returns null', () => {
     using templateRef = rdkit.getMol(TEMPLATE_NO_NITROGEN_MB)!;
     using mol = rdkit.getMol(MOL_WITH_NITROGEN_MB)!;
     const res = mol.generateAlignedCoords(templateRef, {
@@ -709,7 +731,7 @@ describe('test_generate_aligned_coords_accept_failure', () => {
       allowRGroups: true,
       acceptFailure: false,
     });
-    expect(res.atoms).toHaveLength(0);
+    expect(res).toBeNull();
   });
 
   it('acceptFailure:false — molblock stays unchanged after failed alignment', () => {
@@ -802,7 +824,11 @@ describe('test_alignment_r_groups_aromatic_ring', () => {
   it('quinoxaline aligns 8 atoms/bonds to aromatic ring R-group scaffold', () => {
     using mol = rdkit.getMol('c1ccc2nccnc2c1')!;
     using scaffold = rdkit.getMol(SCAFFOLD_RGROUP_AROMATIC)!;
-    const res = mol.generateAlignedCoords(scaffold, { useCoordGen: true, allowRGroups: true });
+    const res = mol.generateAlignedCoords(scaffold, {
+      throwOnError: true,
+      useCoordGen: true,
+      allowRGroups: true,
+    });
     expect(res.atoms).toHaveLength(8);
     expect(res.bonds).toHaveLength(8);
   });
@@ -835,7 +861,11 @@ describe('test_alignment_r_groups_aromatic_ring', () => {
   6  7  1  0  0  0  0
 M  END`)!;
     using scaffold = rdkit.getMol(SCAFFOLD_RGROUP_AROMATIC)!;
-    const res = mol.generateAlignedCoords(scaffold, { allowRGroups: true, alignOnly: true });
+    const res = mol.generateAlignedCoords(scaffold, {
+      throwOnError: true,
+      allowRGroups: true,
+      alignOnly: true,
+    });
     expect(res.atoms).toHaveLength(8);
     expect(res.bonds).toHaveLength(8);
   });
@@ -876,23 +906,33 @@ describe('test_rgroup_match_heavy_hydro_none_charged', () => {
 
       using molMethyl = rdkit.getMol('Cc1ccccc1')!;
       expect(molMethyl.numAtoms).toBe(7);
-      expect(molMethyl.generateAlignedCoords(templateRef, opts).atoms).toHaveLength(7);
+      expect(
+        molMethyl.generateAlignedCoords(templateRef, { ...opts, throwOnError: true }).atoms,
+      ).toHaveLength(7);
 
       using molBenzene = rdkit.getMol('c1ccccc1')!;
       expect(molBenzene.numAtoms).toBe(6);
-      expect(molBenzene.generateAlignedCoords(templateRef, opts).atoms).toHaveLength(6);
+      expect(
+        molBenzene.generateAlignedCoords(templateRef, { ...opts, throwOnError: true }).atoms,
+      ).toHaveLength(6);
 
       using molHBenzene = rdkit.getMol('[H]c1ccccc1', { removeHs: false })!;
       expect(molHBenzene.numAtoms).toBe(7);
-      expect(molHBenzene.generateAlignedCoords(templateRef, opts).atoms).toHaveLength(7);
+      expect(
+        molHBenzene.generateAlignedCoords(templateRef, { ...opts, throwOnError: true }).atoms,
+      ).toHaveLength(7);
 
       using molPyridine = rdkit.getMol('n1ccccc1')!;
       expect(molPyridine.numAtoms).toBe(6);
-      expect(molPyridine.generateAlignedCoords(templateRef, opts).atoms).toHaveLength(6);
+      expect(
+        molPyridine.generateAlignedCoords(templateRef, { ...opts, throwOnError: true }).atoms,
+      ).toHaveLength(6);
 
       using molCationic = rdkit.getMol('C[n+]1ccccc1')!;
       expect(molCationic.numAtoms).toBe(7);
-      expect(molCationic.generateAlignedCoords(templateRef, opts).atoms).toHaveLength(7);
+      expect(
+        molCationic.generateAlignedCoords(templateRef, { ...opts, throwOnError: true }).atoms,
+      ).toHaveLength(7);
     },
   );
 });
@@ -963,6 +1003,7 @@ describe('test_get_sss_json', () => {
 M  END
 `)!;
     const res = bilastine.generateAlignedCoords(fentanylScaffold, {
+      throwOnError: true,
       useCoordGen: true,
       referenceSmarts: 'c1ccccc1CCN1CCCCC1',
     });

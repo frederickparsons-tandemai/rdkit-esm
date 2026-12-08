@@ -1,8 +1,16 @@
 diff --git a/Code/GraphMol/Depictor/EmbeddedFrag.cpp b/Code/GraphMol/Depictor/EmbeddedFrag.cpp
-index 93a08c2..57a726d 100644
+index 93a08c2..dfa1a37 100644
 --- a/Code/GraphMol/Depictor/EmbeddedFrag.cpp
 +++ b/Code/GraphMol/Depictor/EmbeddedFrag.cpp
-@@ -21,6 +21,7 @@
+@@ -11,6 +11,7 @@
+ #include <RDGeneral/utils.h>
+ #include <GraphMol/RWMol.h>
+ #include <cmath>
++#include <cstdint>
+ #include <GraphMol/MolOps.h>
+ #include <Geometry/point.h>
+ #include <Geometry/Transform2D.h>
+@@ -21,6 +22,7 @@
  #include <GraphMol/Bond.h>
  #include "RDDepictor.h"
  #include <algorithm>
@@ -10,7 +18,7 @@ index 93a08c2..57a726d 100644
  #include <ranges>
  #include <unordered_map>
  #include <unordered_set>
-@@ -72,7 +73,8 @@ EmbeddedFrag::EmbeddedFrag(const RDKit::ROMol *mol,
+@@ -72,7 +74,8 @@ EmbeddedFrag::EmbeddedFrag(const RDKit::ROMol *mol,
  }
  
  EmbeddedFrag::EmbeddedFrag(const RDKit::ROMol *mol,
@@ -20,7 +28,7 @@ index 93a08c2..57a726d 100644
    // constructor of a case where the user specifies the coordinates for a
    // portion of the atoms in the molecule - we will use these coordinates
    // blindly without testing for any kind of correctness - user is GOD :)
-@@ -94,7 +96,7 @@ EmbeddedFrag::EmbeddedFrag(const RDKit::ROMol *mol,
+@@ -94,7 +97,7 @@ EmbeddedFrag::EmbeddedFrag(const RDKit::ROMol *mol,
      CHECK_INVARIANT(aid < na, "");
      EmbeddedAtom eatom(aid, cri.second);
      eatom.neighs.clear();
@@ -29,7 +37,7 @@ index 93a08c2..57a726d 100644
      d_eatoms[aid] = eatom;
      d_done = false;
    }
-@@ -1534,52 +1536,24 @@ PAIR_I_I _findFarthestPair(unsigned int beg1, unsigned int end1,
+@@ -1534,52 +1537,24 @@ PAIR_I_I _findFarthestPair(unsigned int beg1, unsigned int end1,
    return maxPr.second;
  }
  
@@ -86,7 +94,7 @@ index 93a08c2..57a726d 100644
 +  // distance matrix have no counterpart in this embedding.
 +  for (auto atom = d_eatoms.begin(); atom != d_eatoms.end(); ++atom) {
 +    const size_t index = atom->first;
-+    const auto row = index < 2 ? 0 : index * (index - 1) / 2;
++    const auto row = index < 2 ? 0 : std::uint64_t{index} * (index - 1) / 2;
 +    for (auto other = d_eatoms.begin(); other != atom; ++other) {
 +      const auto distance = (atom->second.loc - other->second.loc).length();
 +      const auto squared = distance * distance;
@@ -98,7 +106,7 @@ index 93a08c2..57a726d 100644
      }
    }
  
-@@ -1590,7 +1564,7 @@ double EmbeddedFrag::mimicDistMatAndDensityCostFunc(
+@@ -1590,7 +1565,7 @@ double EmbeddedFrag::mimicDistMatAndDensityCostFunc(
      wt = 0.0;
    }
  
@@ -107,7 +115,7 @@ index 93a08c2..57a726d 100644
  }
  
  // Permute the bonds at a degree 4 node
-@@ -1635,7 +1609,8 @@ void EmbeddedFrag::permuteBonds(unsigned int aid, unsigned int aid1,
+@@ -1635,7 +1610,8 @@ void EmbeddedFrag::permuteBonds(unsigned int aid, unsigned int aid1,
  
  void EmbeddedFrag::randomSampleFlipsAndPermutations(
      unsigned int nBondsPerSample, unsigned int nSamples, int seed,
@@ -117,7 +125,7 @@ index 93a08c2..57a726d 100644
    PRECONDITION(dp_mol, "");
  
    const auto &allRotBonds = getAllRotatableBonds(*dp_mol);
-@@ -1696,15 +1671,20 @@ void EmbeddedFrag::randomSampleFlipsAndPermutations(
+@@ -1696,15 +1672,20 @@ void EmbeddedFrag::randomSampleFlipsAndPermutations(
      return;
    }
  
@@ -140,7 +148,7 @@ index 93a08c2..57a726d 100644
    for (const auto &efi : d_eatoms) {
      bestCrdMap[efi.first] = efi.second.loc;
    }
-@@ -1728,7 +1708,7 @@ void EmbeddedFrag::randomSampleFlipsAndPermutations(
+@@ -1728,7 +1709,7 @@ void EmbeddedFrag::randomSampleFlipsAndPermutations(
          auto bndPairs = findBondsPairsToPermuteDeg4(
              d_eatoms.at(ai).loc, deg4NbrBids.at(d4i), nbrLocs);
  
@@ -149,7 +157,7 @@ index 93a08c2..57a726d 100644
          unsigned int fbi = 0;
          if (rval > 0.5) {
            fbi = 1;
-@@ -1742,10 +1722,15 @@ void EmbeddedFrag::randomSampleFlipsAndPermutations(
+@@ -1742,10 +1723,15 @@ void EmbeddedFrag::randomSampleFlipsAndPermutations(
      }
  
      // compute the density of the structure and check if it improved
@@ -169,7 +177,7 @@ index 93a08c2..57a726d 100644
        for (const auto &efi : d_eatoms) {
          bestCrdMap[efi.first] = efi.second.loc;
        }
-@@ -2521,7 +2506,8 @@ bool EmbeddedFrag::openAngleByIncrement(unsigned int prevAtom,
+@@ -2521,7 +2507,8 @@ bool EmbeddedFrag::openAngleByIncrement(unsigned int prevAtom,
    return true;
  }
  
@@ -179,7 +187,7 @@ index 93a08c2..57a726d 100644
    //
    // Path Angle Expansion collision resolution
    //
-@@ -2669,6 +2655,10 @@ void EmbeddedFrag::removeCollisionsPathAngleExpansion() {
+@@ -2669,6 +2656,10 @@ void EmbeddedFrag::removeCollisionsPathAngleExpansion() {
  
      // Try expanding each angle by one increment
      bool anyExpanded = false;
@@ -190,7 +198,7 @@ index 93a08c2..57a726d 100644
  
      for (auto pos : expandablePositions) {
        auto centerAtom = pathVec[pos];
-@@ -2713,9 +2703,67 @@ void EmbeddedFrag::removeCollisionsPathAngleExpansion() {
+@@ -2713,9 +2704,67 @@ void EmbeddedFrag::removeCollisionsPathAngleExpansion() {
          ea.second.loc = savedPositions[ea.first];
        }
  

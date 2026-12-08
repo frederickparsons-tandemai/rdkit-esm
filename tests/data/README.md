@@ -42,6 +42,12 @@ and a morphinan scaffold. Tests require separated atoms, clear bond routing,
 retained crystal-distance agreement and unchanged molecular identity. 4DKL uses
 a conventional bridge crossing with a tested transparent gap in the rendered bond.
 
+1A6M is a V3000 molfile: V2000 has no dative bond type, so its four N→Fe bonds
+are V3000 dative bonds (type 9, nitrogen to iron). It was converted from the V2000
+export as text, keeping the atom and bond order, which the 3D-biased depiction
+depends on. RDKit parses it to the same molecule as the V2000 file, where it
+inferred those dative bonds itself.
+
 ## unrepaired-depictions.json
 
 Unrepaired 2D controls for 6Y2F, 1FAP and 3PTB, captured from RDKit-ESM commit

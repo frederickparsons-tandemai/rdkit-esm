@@ -112,7 +112,7 @@ describe('3D-biased depiction', () => {
     using mol = rdkit.getMol(input, { throwOnError: true });
     const original = mol.getJSON();
     const before = controls['6y2f'];
-    const after = mol.getSVGWithDrawCoords({ biasTo3D: true }).drawCoords;
+    const after = mol.getSVGWithDrawCoords({ throwOnError: true, biasTo3D: true }).drawCoords;
     const sampled = drawingGeometry(before, original);
     const repaired = drawingGeometry(after, original);
     // Nonbonded atoms almost coincide in the sampled pose.
@@ -131,7 +131,7 @@ describe('3D-biased depiction', () => {
   it('leaves an already clear 3PTB crystallographic depiction unchanged', () => {
     const input = readFileSync(new URL('./data/3ptb_ligand.mol', import.meta.url), 'utf8');
     using mol = rdkit.getMol(input, { throwOnError: true });
-    const { drawCoords } = mol.getSVGWithDrawCoords({ biasTo3D: true });
+    const { drawCoords } = mol.getSVGWithDrawCoords({ throwOnError: true, biasTo3D: true });
     expect(distanceError(controls['3ptb'], drawCoords)).toBeLessThan(1e-6);
   });
 
@@ -140,7 +140,7 @@ describe('3D-biased depiction', () => {
     using mol = rdkit.getMol(input, { throwOnError: true });
     const original = mol.getJSON();
     const before = controls['1fap'];
-    const after = mol.getSVGWithDrawCoords({ biasTo3D: true }).drawCoords;
+    const after = mol.getSVGWithDrawCoords({ throwOnError: true, biasTo3D: true }).drawCoords;
     const sampled = drawingGeometry(before, original);
     const repaired = drawingGeometry(after, original);
     expect(sampled.clashes).toBeGreaterThan(0);
@@ -155,10 +155,12 @@ describe('3D-biased depiction', () => {
     (id) => {
       using mol = rdkit.getMol(
         readFileSync(new URL(`./data/${id}_ligand.mol`, import.meta.url), 'utf8'),
-        { throwOnError: true },
+        {
+          throwOnError: true,
+        },
       );
       const original = mol.getJSON();
-      const repaired = mol.getSVGWithDrawCoords({ biasTo3D: true });
+      const repaired = mol.getSVGWithDrawCoords({ throwOnError: true, biasTo3D: true });
       const b = drawingGeometry(repaired.drawCoords, original);
       expect(b.clashes).toBe(0);
       expect(b.crossings).toHaveLength(0);
@@ -169,6 +171,7 @@ describe('3D-biased depiction', () => {
       const crystal = mol.getCoords();
       const scale = bondScale(crystal, original);
       const unbiased = mol.getSVGWithDrawCoords({
+        throwOnError: true,
         forceCoords: true,
       }).drawCoords;
       // Keep at least the pose agreement of a conventional depiction, allowing
@@ -176,7 +179,7 @@ describe('3D-biased depiction', () => {
       expect(distanceError(crystal, repaired.drawCoords, scale / b.scale)).toBeLessThan(
         distanceError(crystal, unbiased, scale / bondScale(unbiased, original)) + 0.02,
       );
-      expect(mol.getSVGWithDrawCoords({ biasTo3D: true })).toEqual(repaired);
+      expect(mol.getSVGWithDrawCoords({ throwOnError: true, biasTo3D: true })).toEqual(repaired);
       expect(mol.getJSON()).toEqual(original);
     },
   );
@@ -189,6 +192,7 @@ describe('3D-biased depiction', () => {
     const original = mol.getJSON(),
       identity = mol.getSmiles();
     const { svg, drawCoords } = mol.getSVGWithDrawCoords({
+      throwOnError: true,
       width: 620,
       height: 350,
       clearBackground: false,
@@ -252,8 +256,8 @@ describe('3D-biased depiction', () => {
 
   it('reflects the crystallographic pose independently of its spatial orientation', () => {
     using mol = rdkit.getMol(ligand3D, { throwOnError: true });
-    const unbiased = mol.getSVGWithDrawCoords({ forceCoords: true });
-    const biased = mol.getSVGWithDrawCoords({ biasTo3D: true });
+    const unbiased = mol.getSVGWithDrawCoords({ throwOnError: true, forceCoords: true });
+    const biased = mol.getSVGWithDrawCoords({ throwOnError: true, biasTo3D: true });
     // Require a meaningful improvement for this folded ligand, with room for
     // different valid layouts rather than an exact coordinate snapshot.
     expect(distanceError(mol.getCoords(), biased.drawCoords)).toBeLessThan(
@@ -264,8 +268,8 @@ describe('3D-biased depiction', () => {
       readFileSync(new URL('./data/1fap_ligand.mol', import.meta.url), 'utf8'),
       { throwOnError: true },
     );
-    other.getSVG({ biasTo3D: true });
-    expect(mol.getSVGWithDrawCoords({ biasTo3D: true })).toEqual(biased);
+    other.getSVG({ throwOnError: true, biasTo3D: true });
+    expect(mol.getSVGWithDrawCoords({ throwOnError: true, biasTo3D: true })).toEqual(biased);
 
     // A rigid rotation and translation preserve the physical conformation.
     // This also distinguishes distance bias from simply drawing its x/y plane.
@@ -278,7 +282,10 @@ describe('3D-biased depiction', () => {
     ];
     using rotated = rdkit.getMol(JSON.stringify(transformed), { throwOnError: true });
     expect(
-      distanceError(biased.drawCoords, rotated.getSVGWithDrawCoords({ biasTo3D: true }).drawCoords),
+      distanceError(
+        biased.drawCoords,
+        rotated.getSVGWithDrawCoords({ throwOnError: true, biasTo3D: true }).drawCoords,
+      ),
     ).toBeLessThan(1e-6);
   });
 
@@ -286,6 +293,7 @@ describe('3D-biased depiction', () => {
     using mol = rdkit.getMol(ligand3D, { throwOnError: true });
     const atoms = mol.getSubstructMatches('[#7,#8]').map((match) => match.atoms[0]);
     const { svg, drawCoords } = mol.getSVGWithDrawCoords({
+      throwOnError: true,
       biasTo3D: true,
       atoms,
       atomHighlightsAreCircles: true,
@@ -314,20 +322,34 @@ describe('3D-biased depiction', () => {
         ] as [number, number, number][],
       },
     };
-    const drawing = mol.getSVGWithDrawCoords({ ...drawOptions, biasTo3D: true });
+    const drawing = mol.getSVGWithDrawCoords({
+      throwOnError: true,
+      ...drawOptions,
+      biasTo3D: true,
+    });
     expect(drawing.svg).toContain('#FF0000');
     expect(drawing.svg).toContain('#0000FF');
     expect(drawing.drawCoords).toHaveLength(mol.numAtoms);
-    const plain = mol.getSVGWithDrawCoords({ biasTo3D: true, width: drawOptions.width });
+    const plain = mol.getSVGWithDrawCoords({
+      throwOnError: true,
+      biasTo3D: true,
+      width: drawOptions.width,
+    });
     expect(distanceError(plain.drawCoords, drawing.drawCoords)).toBeLessThan(1e-6);
-    const { drawCoords } = mol.getSVGWithDrawCoords({
+    // The types reject these with biasTo3D; JavaScript callers still get them overridden.
+    const overridden = {
       ...drawOptions,
       biasTo3D: true,
       forceCoords: true,
       useMolBlockWedging: true,
-    });
+      throwOnError: true,
+    } as const;
+    // @ts-expect-error forceCoords and useMolBlockWedging are not allowed with biasTo3D
+    const { drawCoords } = mol.getSVGWithDrawCoords(overridden);
     expect(drawCoords).toEqual(drawing.drawCoords);
-    expect(mol.getSVG({ ...drawOptions, biasTo3D: false })).toBe(mol.getSVG(drawOptions));
+    expect(mol.getSVG({ ...drawOptions, biasTo3D: false, throwOnError: true })).toBe(
+      mol.getSVG(drawOptions),
+    );
   });
 
   it('scores a ligand separately from a disconnected counterion', () => {
@@ -338,9 +360,10 @@ describe('3D-biased depiction', () => {
     const ligandIndex = fragments.mols.findIndex((fragment) => fragment.numAtoms > 1);
     expect(ligandIndex).toBeGreaterThanOrEqual(0);
     const isolated = fragments.mols[ligandIndex].getSVGWithDrawCoords({
+      throwOnError: true,
       biasTo3D: true,
     }).drawCoords;
-    const combined = salt.getSVGWithDrawCoords({ biasTo3D: true }).drawCoords;
+    const combined = salt.getSVGWithDrawCoords({ throwOnError: true, biasTo3D: true }).drawCoords;
     expect(combined).toHaveLength(salt.numAtoms);
     const ligandCoords = fragments.mappings.fragToAtoms[ligandIndex].map(
       (index) => combined[index],
@@ -353,7 +376,7 @@ describe('3D-biased depiction', () => {
     const embedAfterDrawing = async (biasTo3D: boolean) => {
       const instance = await initRDKit();
       using ligand = instance.getMol(input, { throwOnError: true });
-      ligand.getSVG({ biasTo3D });
+      ligand.getSVG({ throwOnError: true, biasTo3D });
       using mol = instance.getMol('C[C@H](O)CCCO', { throwOnError: true });
       return mol.generateConformers({ count: 1, throwOnError: true }).conformers;
     };
@@ -368,8 +391,8 @@ describe('3D-biased depiction', () => {
     mol.generateConformers({ count: 2, randomSeed: 42, throwOnError: true });
     const identity = mol.getSmiles(); // Isomeric SMILES includes tetrahedral and E/Z stereo.
     const conformers = mol.getJSON().molecules[0].conformers;
-    mol.getSVG({ biasTo3D: true });
-    const { drawCoords } = mol.getSVGWithDrawCoords({ biasTo3D: true });
+    mol.getSVG({ throwOnError: true, biasTo3D: true });
+    const { drawCoords } = mol.getSVGWithDrawCoords({ throwOnError: true, biasTo3D: true });
     expect(mol.getSmiles()).toBe(identity);
     expect(mol.getJSON().molecules[0].conformers).toEqual(conformers);
 
@@ -391,7 +414,7 @@ describe('3D-biased depiction', () => {
       removeHs: false,
       throwOnError: true,
     });
-    const reference = referenceMol.getSVGWithDrawCoords({ biasTo3D: true });
+    const reference = referenceMol.getSVGWithDrawCoords({ throwOnError: true, biasTo3D: true });
     const hydrogenIndices = mol.getSubstructMatches('[#1]').map(({ atoms }) => atoms[0]);
     expect(hydrogenIndices.length).toBeGreaterThan(0);
     for (const i of hydrogenIndices) {
@@ -402,7 +425,7 @@ describe('3D-biased depiction', () => {
       removeHs: false,
       throwOnError: true,
     });
-    const drawing = movedHydrogens.getSVGWithDrawCoords({ biasTo3D: true });
+    const drawing = movedHydrogens.getSVGWithDrawCoords({ throwOnError: true, biasTo3D: true });
     expect(drawing.drawCoords).toHaveLength(mol.numAtoms);
     expect(drawing.drawCoords).toEqual(reference.drawCoords);
   });
@@ -411,8 +434,10 @@ describe('3D-biased depiction', () => {
     using mol = rdkit.getMol('CCO', { throwOnError: true });
     for (const has2D of [false, true]) {
       if (has2D) mol.setNewCoords();
-      expect(() => mol.getSVG({ biasTo3D: true })).toThrow(/3D/);
-      expect(() => mol.getSVGWithDrawCoords({ biasTo3D: true })).toThrow(/3D/);
+      expect(mol.getSVG({ biasTo3D: true })).toBeNull();
+      expect(mol.getSVGWithDrawCoords({ biasTo3D: true })).toBeNull();
+      expect(() => mol.getSVG({ biasTo3D: true, throwOnError: true })).toThrow(/3D/);
+      expect(() => mol.getSVGWithDrawCoords({ biasTo3D: true, throwOnError: true })).toThrow(/3D/);
     }
   });
 
@@ -421,6 +446,8 @@ describe('3D-biased depiction', () => {
     expect(mol.jsMol.get_svg_with_highlights('[]')).toBe('Invalid JSON');
     expect(mol.jsMol.get_svg_with_highlights('{')).toBe('Invalid JSON');
     expect(mol.jsMol.get_svg_with_highlights('{"biasTo3D":null}')).toMatch(/biasTo3D.*bool/);
-    expect(() => mol.getSVG({ biasTo3D: null as unknown as boolean })).toThrow(/biasTo3D.*bool/);
+    const invalid = { biasTo3D: null as unknown as boolean };
+    expect(mol.getSVG(invalid)).toBeNull();
+    expect(() => mol.getSVG({ ...invalid, throwOnError: true })).toThrow(/biasTo3D.*bool/);
   });
 });

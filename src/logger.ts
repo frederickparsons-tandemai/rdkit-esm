@@ -4,7 +4,11 @@ import type {
   RDKitMolOperation,
   RDKitOperation,
   RDKitParseOperation,
+  RDKitReactionOperation,
 } from './types/rdkit-esm.typings';
+
+/** Operations on an existing `Mol` or `Reaction`, reported with {@link RDKitOperationError} */
+type RDKitInstanceOperation = RDKitMolOperation | RDKitReactionOperation;
 
 export class RDKitParseError extends Error {
   readonly input: string | Uint8Array;
@@ -52,16 +56,18 @@ export const isRDKitParseError = (error: unknown): error is RDKitParseError => {
 };
 
 /**
- * Error thrown when a computation on an existing molecule fails
- * (e.g. force-field minimization or conformer generation) and `throwOnError` is set.
+ * Error thrown when a computation on an existing molecule or reaction fails
+ * (e.g. force-field minimization, conformer generation or drawing) and `throwOnError` is set.
  */
 export class RDKitOperationError extends Error {
-  readonly operation: RDKitMolOperation;
-  /** SMILES of the molecule the operation was run on */
+  readonly operation: RDKitInstanceOperation;
+  /**
+   * SMILES of the molecule the operation was run on, or the input the reaction was created from
+   */
   readonly input: string;
   readonly rdkitMessage: string;
 
-  constructor(operation: RDKitMolOperation, input: string, rdkitMessage: string) {
+  constructor(operation: RDKitInstanceOperation, input: string, rdkitMessage: string) {
     super(`RDKit ${operation} failed for: ${input}${rdkitMessage ? `\n${rdkitMessage}` : ''}`);
     this.name = 'RDKitOperationError';
     this.operation = operation;
@@ -170,16 +176,44 @@ export class RDKitLogger {
    * Call on a failed WASM operation. Reads buffer, fires callback, throws if throwOnError:
    * `RDKitParseError` for parse operations, `RDKitOperationError` otherwise.
    * No-op when reset() took the fast path (capture still null).
+   * @param rdkitMessage - The error message, for operations that return it instead of
+   *   logging it to `rdApp.error` (e.g. drawing). Defaults to the captured log.
    */
-  handleError(input: string, operation: RDKitMolOperation): void;
+  handleError(input: string, operation: RDKitInstanceOperation, rdkitMessage?: string): void;
   handleError(input: string | Uint8Array, operation: RDKitParseOperation): void;
-  handleError(input: string | Uint8Array, operation: RDKitOperation): void {
+  handleError(input: string | Uint8Array, operation: RDKitOperation, rdkitMessage?: string): void {
     if (!this.capture) return;
-    const message = this.capture.get_buffer().trim();
+    const message = rdkitMessage ?? this.capture.get_buffer().trim();
     this.capture.clear_buffer();
     this.callback?.({ input, message, operation });
     if (!this.throwOnError) return;
     if (PARSE_OPERATIONS.has(operation)) throw new RDKitParseError(input, message);
-    throw new RDKitOperationError(operation as RDKitMolOperation, input as string, message);
+    throw new RDKitOperationError(operation as RDKitInstanceOperation, input as string, message);
   }
 }
+
+/**
+ * Runs a WASM call on an existing molecule or reaction and reports a failure through the
+ * module's logger: error listener, and `RDKitOperationError` with `throwOnError`.
+ * @param succeeded - Tells a successful result from a failure. On failure, a non-empty
+ *   result is the error message; an empty one means the reason was logged to `rdApp.error`.
+ * @param input - Describes the molecule or reaction for the error, computed only on failure
+ * @returns The raw result, or null on failure (unless it throws).
+ * @internal
+ */
+export const runReported = (
+  mod: RDKitModule,
+  operation: RDKitInstanceOperation,
+  throwOnError: boolean,
+  call: () => string,
+  succeeded: (result: string) => boolean,
+  input: () => string,
+): string | null => {
+  const logger = getLogger(mod);
+  logger?.reset(throwOnError);
+  const raw = call();
+  if (succeeded(raw)) return raw;
+  if (logger) logger.handleError(input(), operation, raw || undefined);
+  else if (throwOnError) throw new RDKitOperationError(operation, input(), raw);
+  return null;
+};

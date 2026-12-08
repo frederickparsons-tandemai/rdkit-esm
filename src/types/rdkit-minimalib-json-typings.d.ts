@@ -1001,8 +1001,9 @@ export type RDKitAlignedCoordsOptions = {
    * No chemical matching is performed for an explicit map. The caller must supply
    * chemically valid correspondence. Cannot be combined with referenceSmarts or
    * allowRGroups. All indices must be distinct on each side and in range.
-   * Omit to use automatic matching. */
-  atomMap?: [number, number][];
+   * Omit to use automatic matching. The wrapper also accepts a dense
+   * `number[]` map, see `RDKitAtomMap`. */
+  atomMap: [number, number][];
   useCoordGen: boolean;
   referenceSmarts: string;
   allowRGroups: boolean;

@@ -214,7 +214,7 @@ export class RDKit {
       this.logger.handleError(input, 'getRxn');
       return null;
     }
-    return new Reaction(jsRxn, this.mod);
+    return new Reaction(jsRxn, this.mod, input);
   }
 
   /**

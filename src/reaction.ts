@@ -1,5 +1,6 @@
 import type { JSReaction, RDKitModule, MolList } from './types/rdkit-minimalib-typings';
-import type { RDKitRxnDepictionDetails } from './types/rdkit-minimalib-json-typings';
+import type { RDKitReactionOperation, RDKitRxnDrawOptions } from './types/rdkit-esm.typings';
+import { runReported } from './logger.ts';
 import { Mol } from './mol.ts';
 import {
   fromMolArraytoMolList,
@@ -23,10 +24,13 @@ import {
 export class Reaction implements Disposable {
   protected _jsReaction: JSReaction | null;
   protected module: RDKitModule;
+  /** The input the reaction was created from, reported when an operation fails */
+  protected input: string;
 
-  constructor(jsReaction: JSReaction, module: RDKitModule) {
+  constructor(jsReaction: JSReaction, module: RDKitModule, input = '') {
     this._jsReaction = jsReaction;
     this.module = module;
+    this.input = input;
   }
 
   /**
@@ -94,11 +98,21 @@ export class Reaction implements Disposable {
    *
    * @param options - Drawing options including highlighting.
    *   When omitted, uses RDKit defaults.
+   * @returns The SVG, or null on failure (e.g. invalid options).
+   *   Pass `{ throwOnError: true }` to throw a {@link RDKitOperationError} instead.
    */
-  getSVG(options?: Partial<RDKitRxnDepictionDetails>): string {
-    const rxn = this.jsReaction;
-    if (!options) return rxn.get_svg();
-    return rxn.get_svg_with_highlights(JSON.stringify(options));
+  getSVG(): string | null;
+  getSVG(options: Partial<RDKitRxnDrawOptions> & { throwOnError: true }): string;
+  getSVG(options?: Partial<RDKitRxnDrawOptions>): string | null;
+  getSVG(options?: Partial<RDKitRxnDrawOptions>): string | null {
+    const { throwOnError = false, ...details } = options ?? {};
+    const hasDetails = Object.keys(details).length > 0;
+    return this.runReporting(
+      'getSVG',
+      throwOnError,
+      (rxn) => (hasDetails ? rxn.get_svg_with_highlights(JSON.stringify(details)) : rxn.get_svg()),
+      (result) => result.startsWith('<'),
+    );
   }
 
   // -- Canvas drawing --
@@ -106,15 +120,41 @@ export class Reaction implements Disposable {
   /**
    * Draws the reaction to an HTML5 canvas with highlighting options
    * @param canvas - Target canvas element
-   * @param options - Drawing options including dimensions and highlighting
+   * @param options - Drawing options including highlighting
+   * @returns `true` once drawn, or `false` on failure (e.g. invalid options), in which case
+   *   nothing is drawn. Pass `{ throwOnError: true }` to throw a {@link RDKitOperationError} instead.
    */
-  drawToCanvas(canvas: HTMLCanvasElement, options: Partial<RDKitRxnDepictionDetails>): void {
+  drawToCanvas(canvas: HTMLCanvasElement, options?: Partial<RDKitRxnDrawOptions>): boolean {
+    const { throwOnError = false, ...details } = options ?? {};
+    const hasDetails = Object.keys(details).length > 0;
+    const raw = this.runReporting(
+      'drawToCanvas',
+      throwOnError,
+      (rxn) =>
+        hasDetails
+          ? rxn.draw_to_canvas_with_highlights(canvas, JSON.stringify(details))
+          : rxn.draw_to_canvas(canvas, -1, -1),
+      (result) => result === '',
+    );
+    return raw !== null;
+  }
+
+  /** Runs a WASM call that can fail and reports failures through the logger. */
+  private runReporting(
+    operation: RDKitReactionOperation,
+    throwOnError: boolean,
+    call: (rxn: JSReaction) => string,
+    succeeded: (result: string) => boolean,
+  ): string | null {
     const rxn = this.jsReaction;
-    if (!options) {
-      rxn.draw_to_canvas(canvas, -1, -1);
-    } else {
-      rxn.draw_to_canvas_with_highlights(canvas, JSON.stringify(options));
-    }
+    return runReported(
+      this.module,
+      operation,
+      throwOnError,
+      () => call(rxn),
+      succeeded,
+      () => this.input,
+    );
   }
 
   // -- Lifecycle --

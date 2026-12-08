@@ -58,10 +58,10 @@ existing 3D conformation, for example a ligand extracted from a crystal structur
 
 ```ts
 using ligand = rdkit.getMol(ligandMolblock, { throwOnError: true });
-const svg = ligand.getSVG({ biasTo3D: true, width: 600, height: 400 });
+const svg = ligand.getSVG({ biasTo3D: true, width: 600, height: 400, throwOnError: true });
 
 // Interaction anchors use the coordinates from that same drawing.
-const drawing = ligand.getSVGWithDrawCoords({ biasTo3D: true });
+const drawing = ligand.getSVGWithDrawCoords({ biasTo3D: true, throwOnError: true });
 // drawing.svg; drawing.drawCoords[atomIndex] = [x, y] in SVG pixels
 ```
 
@@ -87,20 +87,32 @@ drawing for every possible molecule.
 
 Only a temporary drawing copy changes. The original conformers, atom order and
 chemical identity remain intact. The first conformer must exist and be marked
-as 3D, with coordinates in ångströms; otherwise the call throws. The bias uses
-interatomic distances, not a direct projection or viewing-angle constraint.
-It overrides `forceCoords` and `useMolBlockWedging`, regenerating wedges for the
-new coordinates. Omit `biasTo3D` or set it to `false` for ordinary drawing.
-The option is supported only by `getSVG` and `getSVGWithDrawCoords`, not Canvas.
+as 3D, with coordinates in ångströms; otherwise the drawing fails: `getSVG`
+returns `null`, or throws an `RDKitOperationError` with `throwOnError: true`.
+The bias uses interatomic distances, not a direct projection or viewing-angle
+constraint. It lays out its own coordinates and regenerates wedges for them, so
+the types reject `forceCoords` and `useMolBlockWedging` alongside it. Omit
+`biasTo3D` or set it to `false` for ordinary drawing. The option is supported by
+`getSVG`, `getSVGWithDrawCoords` and `drawToCanvas`.
 
 For an analog series, constrain a shared scaffold to a reference's existing **2D**
 coordinates using `analog.generateAlignedCoords(reference, { atomMap })`.
-`atomMap` contains zero-based `[referenceAtomIndex, analogAtomIndex]` pairs. The
-caller chooses the chemical correspondence, for example by resolving symmetric
+`atomMap` takes either of two zero-based shapes:
+
+- `number[]`, where `atomMap[referenceAtomIndex] = analogAtomIndex`: the layout of
+  `analog.getSubstructMatch(reference).atoms`, which can be passed as is. It must
+  map every reference atom.
+- `[referenceAtomIndex, analogAtomIndex]` pairs, to constrain only some reference
+  atoms.
+
+The caller chooses the chemical correspondence, for example by resolving symmetric
 substructure matches using aligned 3D poses. RDKit fixes those atoms and builds
 the remaining structure around them. This mutates the analog's conformer, so use
-a copy to preserve its original pose. Omit `atomMap` for automatic matching;
-do not combine it with `referenceSmarts` or `allowRGroups`.
+a copy to preserve its original pose. Omit `atomMap` for automatic matching.
+The types reject `referenceSmarts` and `allowRGroups` alongside it, since they
+only affect automatic matching. An invalid map fails like any other alignment: the
+result is `null`, or with `throwOnError: true` an `RDKitOperationError` whose message
+gives the reason.
 
 ### Important note about code bundling
 
@@ -152,7 +164,7 @@ Wraps a single molecule with a typed, camelCase API.
 - **Fingerprints** — `getMorganFp()`, `getMaccsFp()`, `getPatternFp()`, `getTopologicalTorsionFp()`, `getRdkitFp()`, `getAtomPairFp()` (each also available as `…AsUint8Array()`)
 - **Descriptors** — `getDescriptors()` returns MW, ClogP, HBA, HBD, ring counts, etc.
 - **Substructure** — `getSubstructMatch(query)`, `getSubstructMatches(query)`
-- **Drawing** — `getSVG(options?)`, `drawToCanvas(canvas, ...)`
+- **Drawing** — `getSVG(options?)`, `getSVGWithDrawCoords(options?)`, `drawToCanvas(canvas, options?)`. On failure (e.g. invalid options), `getSVG` returns `null` and `drawToCanvas` returns `false`; pass `throwOnError: true` to throw an `RDKitOperationError` instead
 - **Coordinates** — `setNewCoords()`, `generateAlignedCoords(template, options?)`
 - **Mutations** — `addHs()` / `removeHs()`, `convertToAromaticForm()` / `convertToKekuleForm()`, `combineWith()`, `zipWith()`
 - **Properties** — `hasProp()`, `getProp()`, `setProp()`, `clearProp()`, `getPropMap()`

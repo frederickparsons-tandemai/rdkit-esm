@@ -1,5 +1,11 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { initRDKit, type RDKit } from '../src/index.ts';
+import {
+  initRDKit,
+  isRDKitOperationError,
+  RDKitOperationError,
+  type RDKit,
+  type RDKitParseErrorEvent,
+} from '../src/index.ts';
 
 let rdkit: RDKit;
 
@@ -217,6 +223,94 @@ describe('Mol - SVG', () => {
     using mol = rdkit.getMol('c1ccccc1')!;
     const svg = mol.getSVG({ width: 400, height: 300, addAtomIndices: true });
     expect(svg).toContain('<svg');
+  });
+
+  it('returns null for invalid drawing options, or throws with throwOnError', () => {
+    using mol = rdkit.getMol('CCO', { throwOnError: true });
+    const invalid = { atoms: 'x' as unknown as number[] };
+    expect(mol.getSVG(invalid)).toBeNull();
+    expect(mol.getSVGWithDrawCoords(invalid)).toBeNull();
+    try {
+      mol.getSVG({ ...invalid, throwOnError: true });
+      expect.unreachable();
+    } catch (error) {
+      expect(isRDKitOperationError(error)).toBe(true);
+      const { operation, input, rdkitMessage } = error as RDKitOperationError;
+      expect([operation, input]).toEqual(['getSVG', 'CCO']);
+      expect(rdkitMessage).toBe("JSON contains 'atoms' field, but it is not an array");
+    }
+    expect(() => mol.getSVGWithDrawCoords({ ...invalid, throwOnError: true })).toThrow(
+      RDKitOperationError,
+    );
+  });
+
+  it('notifies the error listener of a failed drawing', () => {
+    const events: RDKitParseErrorEvent[] = [];
+    const remove = rdkit.events.addErrorListener((event) => events.push(event));
+    try {
+      using mol = rdkit.getMol('CCO', { throwOnError: true });
+      expect(mol.getSVG({ biasTo3D: true })).toBeNull();
+    } finally {
+      remove();
+    }
+    expect(events).toEqual([
+      {
+        operation: 'getSVG',
+        input: 'CCO',
+        message: 'biasTo3D requires an existing 3D conformer',
+      },
+    ]);
+  });
+});
+
+describe('Mol - canvas', () => {
+  /** Canvas stub whose 2D context accepts any drawing call */
+  const stubCanvas = () => {
+    const calls: string[] = [];
+    const context = new Proxy(
+      {},
+      {
+        get: (_, name) => () => void calls.push(String(name)),
+        set: () => true,
+      },
+    );
+    const canvas = { width: 300, height: 200, getContext: () => context };
+    return { canvas: canvas as unknown as HTMLCanvasElement, calls };
+  };
+
+  it('draws with and without options', () => {
+    using mol = rdkit.getMol('CCO', { throwOnError: true });
+    for (const options of [undefined, { addAtomIndices: true }]) {
+      const { canvas, calls } = stubCanvas();
+      expect(mol.drawToCanvas(canvas, options)).toBe(true);
+      expect(calls).toContain('stroke');
+    }
+  });
+
+  it('returns false for invalid options, or throws with throwOnError', () => {
+    using mol = rdkit.getMol('CCO', { throwOnError: true });
+    const invalid = { atoms: 'x' as unknown as number[] };
+    const { canvas, calls } = stubCanvas();
+    expect(mol.drawToCanvas(canvas, invalid)).toBe(false);
+    expect(calls).toHaveLength(0);
+    expect(() => mol.drawToCanvas(canvas, { ...invalid, throwOnError: true })).toThrow(
+      /'atoms' field, but it is not an array/,
+    );
+  });
+
+  it('supports biasTo3D like getSVG', () => {
+    using flat = rdkit.getMol('CCO', { throwOnError: true });
+    expect(flat.drawToCanvas(stubCanvas().canvas, { biasTo3D: true })).toBe(false);
+    expect(() =>
+      flat.drawToCanvas(stubCanvas().canvas, { biasTo3D: true, throwOnError: true }),
+    ).toThrow(/3D conformer/);
+
+    using mol = rdkit.getMol('CCCCO', { throwOnError: true });
+    mol.addHsInPlace();
+    mol.generateConformers({ count: 1, randomSeed: 42, throwOnError: true });
+    const { canvas, calls } = stubCanvas();
+    expect(mol.drawToCanvas(canvas, { biasTo3D: true, throwOnError: true })).toBe(true);
+    expect(calls).toContain('stroke');
   });
 });
 

@@ -561,14 +561,18 @@ export interface JSMol {
    * @param canvas canvas ID
    * @param width width in pixels
    * @param height height in pixels
+   * @returns `""` on success, or an error message on failure.
    */
-  draw_to_canvas(canvas: HTMLCanvasElement, width: number, height: number): void;
+  draw_to_canvas(canvas: HTMLCanvasElement, width: number, height: number): string;
 
   /**
    * Draw the molecule to an HTML5 canvas, with atom highlights
    *
    * @param canvas canvas ID
    * @param details A stringified JSON object containing any of the following options https://www.rdkitjs.com/#drawing-molecules-all-options
+   * @returns `""` on success, or an error message on failure (e.g. invalid details JSON,
+   *   or `biasTo3D` without a 3D conformer), in which case nothing is drawn.
+   *   With `returnDrawCoords: true`, a JSON string with `drawCoords` on success.
    */
   draw_to_canvas_with_highlights(canvas: HTMLCanvasElement, details: string): string;
 

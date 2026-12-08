@@ -38,7 +38,7 @@ diff --git a/Code/MinimalLib/common.h b/Code/MinimalLib/common.h
    bool haveAtomMultiColors;
    problems = parse_highlight_multi_colors(doc, molDrawingDetails.atomMultiMap,
                                            "highlightAtomMultipleColors",
-@@ -824,7 +833,57 @@ class SVGDrawerFromDetails : public DrawerFromDetails {
+@@ -824,7 +833,58 @@ class SVGDrawerFromDetails : public DrawerFromDetails {
  std::string mol_to_svg(const ROMol &m, int w = -1, int h = -1,
                         const std::string &details = "") {
    SVGDrawerFromDetails svgDrawer(w, h, details);
@@ -82,7 +82,8 @@ diff --git a/Code/MinimalLib/common.h b/Code/MinimalLib/common.h
 +    heavyAtoms.push_back(index);
 +  }
 +
-+  // Fixed FLEV sampling settings. Keep only the input conformer used here.
++  // Fixed sampling settings for a FLEV-style layout (Coot's Flatland Ligand
++  // Environment View). Keep only the input conformer used here.
 +  constexpr double weight = 0.4;
 +  constexpr unsigned int samples = 200;
 +  constexpr int seed = 25;
@@ -169,6 +170,18 @@ index ca260c1..1c9b240 100644
          d_drawCoords->push_back(drawer().getDrawCoords(i));
        }
      }
+diff --git a/Code/MinimalLib/jswrapper.cpp b/Code/MinimalLib/jswrapper.cpp
+--- a/Code/MinimalLib/jswrapper.cpp
++++ b/Code/MinimalLib/jswrapper.cpp
+@@ -92,7 +92,7 @@ std::string draw_to_canvas_with_highlights(JSMolBase &self,
+   int width = canvas["width"].as<int>();
+   int height = canvas["height"].as<int>();
+   JSDrawerFromDetails jsDrawer(ctx, width, height, details);
+-  return jsDrawer.draw_mol(self.get());
++  return jsDrawer.draw_mol(self.get(), true);
+ }
+ 
+ #ifdef RDK_BUILD_MINIMAL_LIB_RXN
 diff --git a/Code/MinimalLib/minilib.cpp b/Code/MinimalLib/minilib.cpp
 index f01c646..3025169 100644
 --- a/Code/MinimalLib/minilib.cpp

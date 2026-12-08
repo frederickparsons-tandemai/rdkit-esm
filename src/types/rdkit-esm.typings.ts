@@ -5,6 +5,8 @@ import type {
   RDKitGetMolOpt,
   RDKitRxnDetails,
   RDKitDepictionDetails,
+  RDKitRxnDepictionDetails,
+  RDKitAlignedCoordsOptions,
   RDKitMinimizeDetails,
   RDKitMinimizeResult,
   RDKitGenerateConformersDetails,
@@ -65,12 +67,25 @@ export type RDKitConfigureOptions = {
 export type RDKitParseOperation = 'getMol' | 'getQMol' | 'getRxn';
 
 /** `Mol` computations that report failures through the error listener */
-export type RDKitMolOperation = 'getForceFieldEnergy' | 'minimize' | 'generateConformers';
+export type RDKitMolOperation =
+  | 'getForceFieldEnergy'
+  | 'minimize'
+  | 'generateConformers'
+  | 'generateAlignedCoords'
+  | 'getSVG'
+  | 'getSVGWithDrawCoords'
+  | 'drawToCanvas';
 
-export type RDKitOperation = RDKitParseOperation | RDKitMolOperation;
+/** `Reaction` computations that report failures through the error listener */
+export type RDKitReactionOperation = 'getSVG' | 'drawToCanvas';
+
+export type RDKitOperation = RDKitParseOperation | RDKitMolOperation | RDKitReactionOperation;
 
 export type RDKitParseErrorEvent = {
-  /** Parsed input for parse operations; the molecule's SMILES for `Mol` operations */
+  /**
+   * Parsed input for parse operations; the molecule's SMILES for `Mol` operations;
+   * the input the reaction was created from for `Reaction` operations
+   */
   input: string | Uint8Array;
   message: string;
   operation: RDKitOperation;
@@ -86,16 +101,103 @@ export type RDKitGetMolOptions = RDKitGetMolOpt & { throwOnError: boolean };
 export type RDKitGetQMolOptions = { throwOnError: boolean };
 export type RDKitGetRxnOptions = RDKitRxnDetails & { throwOnError: boolean };
 
-export type RDKitGetSVGOptions = Omit<RDKitDepictionDetails, 'returnDrawCoords'> & {
+type RDKitDrawingDetails = Omit<RDKitDepictionDetails, 'returnDrawCoords'>;
+
+type RDKitDrawingFailureOptions = {
   /**
-   * Bias the SVG toward heavy-atom distances in the first 3D conformer using
-   * Compute2DCoordsMimicDistmat, with fixed weight 0.4, 200 samples and seed 25.
-   * Repairs collisions and regenerates stereochemical wedges on a drawing copy;
-   * the source molecule and atom indices are unchanged. Requires a 3D conformer.
-   * Overrides forceCoords and useMolBlockWedging. SVG only. @default false
+   * Throw an {@link RDKitOperationError} when the drawing fails (e.g. invalid options, or
+   * `biasTo3D` without a 3D conformer) instead of returning `null` (`false` for canvas).
+   * @default false
    */
-  biasTo3D?: boolean;
+  throwOnError: boolean;
 };
+
+/**
+ * Drawing options for `Mol.getSVG()`, `Mol.getSVGWithDrawCoords()` and `Mol.drawToCanvas()`.
+ *
+ * `biasTo3D` lays out its own coordinates and wedges, so it cannot be combined with
+ * `forceCoords` or `useMolBlockWedging`.
+ */
+export type RDKitGetSVGOptions =
+  | (RDKitDrawingDetails &
+      RDKitDrawingFailureOptions & {
+        /** See the `biasTo3D: true` variant. @default false */
+        biasTo3D: false;
+      })
+  | (Omit<RDKitDrawingDetails, 'forceCoords' | 'useMolBlockWedging'> &
+      RDKitDrawingFailureOptions & {
+        /**
+         * Bias the drawing toward heavy-atom distances in the first 3D conformer using
+         * Compute2DCoordsMimicDistmat, with fixed weight 0.4, 200 samples and seed 25.
+         * Repairs collisions and regenerates stereochemical wedges on a drawing copy;
+         * the source molecule and atom indices are unchanged. Requires a 3D conformer.
+         * @default false
+         */
+        biasTo3D: boolean;
+        /** Not allowed with `biasTo3D`: it lays out its own coordinates. */
+        forceCoords: never;
+        /** Not allowed with `biasTo3D`: wedges are regenerated from the stereochemistry. */
+        useMolBlockWedging: never;
+      });
+
+/** Drawing options for `Reaction.getSVG()` and `Reaction.drawToCanvas()` */
+export type RDKitRxnDrawOptions = Omit<RDKitRxnDepictionDetails, 'returnDrawCoords'> &
+  RDKitDrawingFailureOptions;
+
+/** Result of `Mol.getSVGWithDrawCoords()` */
+export type RDKitSVGWithDrawCoords = {
+  svg: string;
+  /** Atom positions in drawing pixels, in input atom order */
+  drawCoords: [number, number][];
+};
+
+/**
+ * Explicit correspondence between template atoms and molecule atoms, in one of two shapes:
+ * - `number[]`: `atomMap[templateAtomIdx] = molAtomIdx`, the layout of
+ *   `getSubstructMatch(template).atoms`, which can be passed as is. Must map every template
+ *   atom: a match from `generateAlignedCoords()` with `referenceSmarts` or `allowRGroups` is
+ *   not in template order and must not be passed.
+ * - `[templateAtomIdx, molAtomIdx][]`: maps only the listed template atoms (partial map).
+ *
+ * All indices are zero-based, distinct on each side and in range.
+ */
+export type RDKitAtomMap = number[] | [number, number][];
+
+type RDKitAlignmentFailureOptions = {
+  /**
+   * Throw an {@link RDKitOperationError} when the alignment fails (e.g. no match without
+   * `acceptFailure`) instead of returning `null`.
+   * @default false
+   */
+  throwOnError: boolean;
+};
+
+/**
+ * Options for `Mol.generateAlignedCoords()`.
+ *
+ * `atomMap` replaces automatic matching, so it cannot be combined with
+ * `referenceSmarts` or `allowRGroups`, which only affect that matching.
+ */
+export type RDKitGenerateAlignedCoordsOptions = RDKitAlignmentFailureOptions &
+  (
+    | (Omit<RDKitAlignedCoordsOptions, 'atomMap'> & {
+        /** See the explicit-map variant. Omit to use automatic matching. */
+        atomMap: never;
+      })
+    | (Omit<RDKitAlignedCoordsOptions, 'atomMap' | 'referenceSmarts' | 'allowRGroups'> & {
+        /**
+         * Constrain exactly these atoms, including a caller-selected symmetric match.
+         * No chemical matching is performed: the caller must supply a chemically valid
+         * correspondence. Template R-group atoms that would land on a hydrogen are simply
+         * left out of a pair map.
+         */
+        atomMap: RDKitAtomMap;
+        /** Not allowed with `atomMap`: there is no automatic matching to restrict. */
+        referenceSmarts: never;
+        /** Not allowed with `atomMap`: RDKit ignores it for an explicit map. */
+        allowRGroups: never;
+      })
+  );
 
 export type RDKitMmpaFragsOptions = {
   /**

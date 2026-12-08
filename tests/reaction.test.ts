@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { initRDKit, type RDKit } from '../src/index.ts';
+import { initRDKit, isRDKitOperationError, RDKitOperationError, type RDKit } from '../src/index.ts';
 
 let rdkit: RDKit;
 
@@ -89,6 +89,58 @@ describe('Reaction - getSVG', () => {
     const svg = rxn.getSVG({ highlightByReactant: true });
     expect(svg).toContain('<svg');
   });
+
+  it('returns null for invalid drawing options, or throws with throwOnError', () => {
+    const input = '[CH3:1][OH:2]>>[CH2:1]=[OH0:2]';
+    using rxn = rdkit.getRxn(input, { throwOnError: true });
+    const invalid = { legend: 1 as unknown as string };
+    expect(rxn.getSVG(invalid)).toBeNull();
+    try {
+      rxn.getSVG({ ...invalid, throwOnError: true });
+      expect.unreachable();
+    } catch (error) {
+      expect(isRDKitOperationError(error)).toBe(true);
+      const { operation, input: failedInput, rdkitMessage } = error as RDKitOperationError;
+      expect([operation, failedInput]).toEqual(['getSVG', input]);
+      expect(rdkitMessage).toContain("'legend'");
+    }
+  });
+});
+
+describe('Reaction - canvas', () => {
+  /** Canvas stub whose 2D context accepts any drawing call */
+  const stubCanvas = () => {
+    const calls: string[] = [];
+    const context = new Proxy(
+      {},
+      {
+        get: (_, name) => () => void calls.push(String(name)),
+        set: () => true,
+      },
+    );
+    const canvas = { width: 300, height: 200, getContext: () => context };
+    return { canvas: canvas as unknown as HTMLCanvasElement, calls };
+  };
+
+  it('draws with and without options', () => {
+    using rxn = rdkit.getRxn('[CH3:1][OH:2]>>[CH2:1]=[OH0:2]', { throwOnError: true });
+    for (const options of [undefined, { highlightByReactant: true }]) {
+      const { canvas, calls } = stubCanvas();
+      expect(rxn.drawToCanvas(canvas, options)).toBe(true);
+      expect(calls).toContain('stroke');
+    }
+  });
+
+  it('returns false for invalid options, or throws with throwOnError', () => {
+    using rxn = rdkit.getRxn('[CH3:1][OH:2]>>[CH2:1]=[OH0:2]', { throwOnError: true });
+    const invalid = { legend: 1 as unknown as string };
+    const { canvas, calls } = stubCanvas();
+    expect(rxn.drawToCanvas(canvas, invalid)).toBe(false);
+    expect(calls).toHaveLength(0);
+    expect(() => rxn.drawToCanvas(canvas, { ...invalid, throwOnError: true })).toThrow(
+      RDKitOperationError,
+    );
+  });
 });
 
 describe('Reaction - lifecycle', () => {
@@ -152,8 +204,8 @@ describe('test_rxn_drawing', () => {
   it('SMARTS reaction SVG has the same path count as RXN block SVG', () => {
     using rxn = rdkit.getRxn(RXN_SMARTS_SIMPLE)!;
     using rxnFromBlock = rdkit.getRxn(RXN_BLOCK)!;
-    const svg = rxn.getSVG();
-    const svgFromBlock = rxnFromBlock.getSVG();
+    const svg = rxn.getSVG({ throwOnError: true });
+    const svgFromBlock = rxnFromBlock.getSVG({ throwOnError: true });
     expect(svg).toContain('svg');
     expect(svgFromBlock).toContain('svg');
     const pathCount = svg.match(/<path/g)!.length;
@@ -217,7 +269,7 @@ describe('test_rxn_drawing', () => {
   it('reaction from non-kekulizable SMARTS produces aromatic form or throws', () => {
     using rxn = rdkit.getRxn(RXN_SMILES_COMPLEX)!;
     let isAromatic = false;
-    const svg = rxn.getSVG();
+    const svg = rxn.getSVG({ throwOnError: true });
     isAromatic = svg.includes('stroke-dasharray');
 
     expect(isAromatic).toBe(true);

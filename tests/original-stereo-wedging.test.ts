@@ -126,7 +126,7 @@ describe('test_assign_cip_labels', () => {
   it('legacy stereo perception + addStereoAnnotation: sulfinyl shows (S)', () => {
     rdkit.configure({ useLegacyStereoPerception: true });
     using mol = rdkit.getMol('C/C=C/c1ccccc1[S@@](C)=O')!;
-    const svg = mol.getSVG({ noFreetype: true, addStereoAnnotation: true });
+    const svg = mol.getSVG({ throwOnError: true, noFreetype: true, addStereoAnnotation: true });
     expect(getTextSection(svg)).toContain('(S)');
     expect(getTextSection(svg)).not.toContain('(R)');
   });
@@ -134,7 +134,7 @@ describe('test_assign_cip_labels', () => {
   it('new stereo perception + addStereoAnnotation: sulfinyl shows neither (S) nor (R)', () => {
     rdkit.configure({ useLegacyStereoPerception: false });
     using mol = rdkit.getMol('C/C=C/c1ccccc1[S@@](C)=O')!;
-    const svg = mol.getSVG({ noFreetype: true, addStereoAnnotation: true });
+    const svg = mol.getSVG({ throwOnError: true, noFreetype: true, addStereoAnnotation: true });
     expect(getTextSection(svg)).not.toContain('(S)');
     expect(getTextSection(svg)).not.toContain('(R)');
   });
@@ -142,7 +142,7 @@ describe('test_assign_cip_labels', () => {
   it('assignCIPLabels:true + addStereoAnnotation: sulfinyl shows (R) with new perception', () => {
     rdkit.configure({ useLegacyStereoPerception: false });
     using mol = rdkit.getMol('C/C=C/c1ccccc1[S@@](C)=O', { assignCIPLabels: true })!;
-    const svg = mol.getSVG({ noFreetype: true, addStereoAnnotation: true });
+    const svg = mol.getSVG({ throwOnError: true, noFreetype: true, addStereoAnnotation: true });
     expect(getTextSection(svg)).not.toContain('(S)');
     expect(getTextSection(svg)).toContain('(R)');
   });
@@ -345,6 +345,7 @@ describe('test_add_chiral_hs', () => {
     using quinoline = rdkit.getMol(QUINOLINE_SCAFFOLD_MB)!;
     using molCopy = mol.copy()!;
     const result = molCopy.generateAlignedCoords(quinoline, {
+      throwOnError: true,
       acceptFailure: false,
       alignOnly: true,
     });
@@ -361,7 +362,10 @@ describe('test_add_chiral_hs', () => {
     using mol = rdkit.getMol(CHIRAL_H_MOL_MB)!;
     using quinoline = rdkit.getMol(QUINOLINE_SCAFFOLD_MB)!;
     using molCopy = mol.copy()!;
-    const result = molCopy.generateAlignedCoords(quinoline, { acceptFailure: false });
+    const result = molCopy.generateAlignedCoords(quinoline, {
+      throwOnError: true,
+      acceptFailure: false,
+    });
     expect(result.atoms.length).toBeGreaterThan(0);
     const molblock = molCopy.getMolblock({ useMolBlockWedging: true });
     expect(molblock.split('\n').some((l) => l.match(/^ [1 ]\d [1 ]\d  [12]  6 *$/))).toBe(false);
@@ -419,7 +423,7 @@ M  END
 describe('test_wedged_bond_atropisomer', () => {
   it('atropisomer bond-5 is rendered as many thin lines (1px, not 2px)', () => {
     using mol = rdkit.getMol(ATROPISOMER_V3K)!;
-    const svg = mol.getSVG({ useMolBlockWedging: true, noFreetype: true });
+    const svg = mol.getSVG({ throwOnError: true, useMolBlockWedging: true, noFreetype: true });
     const thinPaths = svg.match(
       /<path class='bond-5 atom-6 atom-4'.*style='fill:none;fill-rule:evenodd;stroke:#000000;stroke-width:1\.0px;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1' \/>/g,
     );
@@ -650,12 +654,14 @@ describe('test_wedging_all_within_scaffold', () => {
     using scaffold = rdkit.getMol(SCAFFOLD_ALL_WITHIN_MB)!;
     using molCopy = wedgedMol.copy()!;
     const result = molCopy.generateAlignedCoords(scaffold, {
+      throwOnError: true,
       acceptFailure: false,
       alignOnly: true,
     });
     expect(result.atoms.length).toBeGreaterThan(0);
     const mb = molCopy.getMolblock({ useMolBlockWedging: true });
     const svg = molCopy.getSVG({
+      throwOnError: true,
       width: 350,
       height: 300,
       useMolBlockWedging: true,
@@ -676,10 +682,14 @@ describe('test_wedging_all_within_scaffold', () => {
     using wedgedMol = rdkit.getMol(WEDGED_MOL_MB)!;
     using scaffold = rdkit.getMol(SCAFFOLD_ALL_WITHIN_MB)!;
     using molCopy = wedgedMol.copy()!;
-    const result = molCopy.generateAlignedCoords(scaffold, { acceptFailure: false });
+    const result = molCopy.generateAlignedCoords(scaffold, {
+      throwOnError: true,
+      acceptFailure: false,
+    });
     expect(result.atoms.length).toBeGreaterThan(0);
     const mb = molCopy.getMolblock({ useMolBlockWedging: true });
     const svg = molCopy.getSVG({
+      throwOnError: true,
       width: 350,
       height: 300,
       useMolBlockWedging: true,
@@ -701,12 +711,14 @@ describe('test_wedging_all_within_scaffold', () => {
     using scaffold = rdkit.getMol(SCAFFOLD_ALL_WITHIN_MB)!;
     using molCopy = wedgedMol.copy()!;
     const result = molCopy.generateAlignedCoords(scaffold, {
+      throwOnError: true,
       acceptFailure: false,
       useCoordGen: true,
     });
     expect(result.atoms.length).toBeGreaterThan(0);
     const mb = molCopy.getMolblock({ useMolBlockWedging: true });
     const svg = molCopy.getSVG({
+      throwOnError: true,
       width: 350,
       height: 300,
       useMolBlockWedging: true,
@@ -760,12 +772,14 @@ describe('test_wedging_outside_scaffold', () => {
     using scaffold = rdkit.getMol(SCAFFOLD_OUTSIDE_MB)!;
     using molCopy = wedgedMol.copy()!;
     const result = molCopy.generateAlignedCoords(scaffold, {
+      throwOnError: true,
       acceptFailure: false,
       alignOnly: true,
     });
     expect(result.atoms.length).toBeGreaterThan(0);
     const mb = molCopy.getMolblock({ useMolBlockWedging: true });
     const svg = molCopy.getSVG({
+      throwOnError: true,
       width: 350,
       height: 300,
       useMolBlockWedging: true,
@@ -786,10 +800,14 @@ describe('test_wedging_outside_scaffold', () => {
     using wedgedMol = rdkit.getMol(WEDGED_MOL_MB)!;
     using scaffold = rdkit.getMol(SCAFFOLD_OUTSIDE_MB)!;
     using molCopy = wedgedMol.copy()!;
-    const result = molCopy.generateAlignedCoords(scaffold, { acceptFailure: false });
+    const result = molCopy.generateAlignedCoords(scaffold, {
+      throwOnError: true,
+      acceptFailure: false,
+    });
     expect(result.atoms.length).toBeGreaterThan(0);
     const mb = molCopy.getMolblock({ useMolBlockWedging: true });
     const svg = molCopy.getSVG({
+      throwOnError: true,
       width: 350,
       height: 300,
       useMolBlockWedging: true,
@@ -811,12 +829,14 @@ describe('test_wedging_outside_scaffold', () => {
     using scaffold = rdkit.getMol(SCAFFOLD_OUTSIDE_MB)!;
     using molCopy = wedgedMol.copy()!;
     const result = molCopy.generateAlignedCoords(scaffold, {
+      throwOnError: true,
       acceptFailure: false,
       useCoordGen: true,
     });
     expect(result.atoms.length).toBeGreaterThan(0);
     const mb = molCopy.getMolblock({ useMolBlockWedging: true });
     const svg = molCopy.getSVG({
+      throwOnError: true,
       width: 350,
       height: 300,
       useMolBlockWedging: true,
@@ -882,7 +902,7 @@ describe('test_wedging_if_no_match', () => {
       acceptFailure: false,
       alignOnly: true,
     });
-    expect(result.atoms).toHaveLength(0);
+    expect(result).toBeNull();
     const mb = molCopy.getMolblock({ useMolBlockWedging: true });
     expect(mb).toBe(origMolBlock);
     expect(mb).not.toContain(INVERTED_WEDGES);
@@ -897,7 +917,7 @@ describe('test_wedging_if_no_match', () => {
       acceptFailure: true,
       alignOnly: true,
     });
-    expect(result.atoms).toHaveLength(0);
+    expect(result).toEqual({ atoms: [], bonds: [] });
     const mb = molCopy.getMolblock({ useMolBlockWedging: true });
     expect(mb).not.toBe(origMolBlock);
     expect(mb).not.toContain(INVERTED_WEDGES);
@@ -909,7 +929,7 @@ describe('test_wedging_if_no_match', () => {
     const origMolBlock = wedgedMol.getMolblock({ useMolBlockWedging: true });
     using molCopy = wedgedMol.copy()!;
     const result = molCopy.generateAlignedCoords(scaffold, { acceptFailure: false });
-    expect(result.atoms).toHaveLength(0);
+    expect(result).toBeNull();
     const mb = molCopy.getMolblock({ useMolBlockWedging: true });
     expect(mb).toBe(origMolBlock);
     expect(mb).not.toContain(INVERTED_WEDGES);
@@ -921,7 +941,7 @@ describe('test_wedging_if_no_match', () => {
     const origMolBlock = wedgedMol.getMolblock({ useMolBlockWedging: true });
     using molCopy = wedgedMol.copy()!;
     const result = molCopy.generateAlignedCoords(scaffold, { acceptFailure: true });
-    expect(result.atoms).toHaveLength(0);
+    expect(result).toEqual({ atoms: [], bonds: [] });
     const mb = molCopy.getMolblock({ useMolBlockWedging: true });
     expect(mb).not.toBe(origMolBlock);
     expect(mb).not.toContain(INVERTED_WEDGES);
@@ -936,7 +956,7 @@ describe('test_wedging_if_no_match', () => {
       acceptFailure: false,
       useCoordGen: true,
     });
-    expect(result.atoms).toHaveLength(0);
+    expect(result).toBeNull();
     const mb = molCopy.getMolblock({ useMolBlockWedging: true });
     expect(mb).toBe(origMolBlock);
     expect(mb).not.toContain(INVERTED_WEDGES);
@@ -951,7 +971,7 @@ describe('test_wedging_if_no_match', () => {
       acceptFailure: true,
       useCoordGen: true,
     });
-    expect(result.atoms).toHaveLength(0);
+    expect(result).toEqual({ atoms: [], bonds: [] });
     const mb = molCopy.getMolblock({ useMolBlockWedging: true });
     expect(mb).not.toBe(origMolBlock);
     expect(mb).not.toContain(INVERTED_WEDGES);

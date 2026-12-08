@@ -2,9 +2,15 @@
 
 ## [vX.X.X] Unreleased
 
-- Allow explicit `[templateIndex, moleculeIndex]` pairs in `generateAlignedCoords({ atomMap })`, exposing RDKit's constrained-depiction overload for pose-resolved symmetric scaffold correspondence. Existing automatic matching remains the default.
+## [v1.0.0]
 
-- Add SVG-only `biasTo3D: true` using `Compute2DCoordsMimicDistmat` with fixed FLEV settings (weight 0.4, 200 samples, seed 25 and automatic rotatable-bond count). Supported by `getSVG` and `getSVGWithDrawCoords`; the input 3D conformation and atom order are unchanged. Includes the rebuilt WASM binary.
+- **Breaking:** `Mol.getSVG()` and `Mol.getSVGWithDrawCoords()` return `null` when drawing fails (e.g. invalid options), instead of returning RDKit's error message as if it were the SVG. Pass `throwOnError: true` to throw an `RDKitOperationError` instead; the return type is then non-null. Failures are also reported to the error listener.
+- `Mol.drawToCanvas()` returns `true` once drawn and `false` on failure, or throws with `throwOnError: true`. It accepts the same options as `getSVG`, including `biasTo3D`.
+- **Breaking:** `Reaction.getSVG()` returns `null` when drawing fails, or throws an `RDKitOperationError` with `throwOnError: true`. `Reaction.drawToCanvas()` returns `true` or `false` in the same way. The error's `input` is the string the reaction was parsed from.
+- **Breaking:** `generateAlignedCoords()` returns `null` when the molecule cannot be aligned to the template, instead of an empty match. Pass `throwOnError: true` to throw an `RDKitOperationError` instead; the return type is then non-null. With `acceptFailure: true`, standard coordinates are generated and the result is the empty match `{ atoms: [], bonds: [] }`, as `getSubstructMatch` returns when nothing matches.
+- Allow an explicit `atomMap` in `generateAlignedCoords()`, exposing RDKit's constrained-depiction overload for pose-resolved symmetric scaffold correspondence. It accepts a substructure match's `atoms` array as is (`atomMap[templateIndex] = moleculeIndex`), or `[templateIndex, moleculeIndex]` pairs for a partial map. Existing automatic matching remains the default; the types reject `referenceSmarts` and `allowRGroups` alongside `atomMap`. An invalid map is an alignment failure (`null`, or `RDKitOperationError` with `throwOnError`), and RDKit logs the reason, which becomes the error message.
+
+- Add `biasTo3D: true` using `Compute2DCoordsMimicDistmat` with fixed settings from Coot's FLEV (weight 0.4, 200 samples, seed 25 and automatic rotatable-bond count). Supported by `getSVG`, `getSVGWithDrawCoords` and `drawToCanvas`; the input 3D conformation and atom order are unchanged. The types reject `forceCoords` and `useMolBlockWedging` alongside it. Includes the rebuilt WASM binary.
 - Always repair residual collisions in biased depictions using bounded native angle adjustments, with ring templates and alternative bond arrangements for unresolved fragments. Preserve alkene stereochemistry, align repairs to the sampled orientation, distinguish conventional bridged-ring crossings with transparent gaps and reorient crowded attached-H labels. Restore RDKit ring templates for the fallback.
 - Correct the `forceCoords` documentation: it forces new 2D coordinates, rather than retaining existing coordinates.
 

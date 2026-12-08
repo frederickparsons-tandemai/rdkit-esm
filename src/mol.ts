@@ -29,6 +29,9 @@ import type {
   RDKitCondenseAbbreviationsOptions,
   RDKitMmpaFragsOptions,
   RDKitGetSVGOptions,
+  RDKitSVGWithDrawCoords,
+  RDKitAtomMap,
+  RDKitGenerateAlignedCoordsOptions,
   RDKitMolOperation,
   RDKitForceFieldEnergyOptions,
   RDKitMinimizeOptions,
@@ -40,7 +43,7 @@ import { DEFAULT_MAX_COVERAGE, DEFAULT_USE_LINKERS } from './abbreviations/abbre
 import { buildCxSmilesRawOptions } from './formats/cxsmiles.ts';
 import { buildGetMolAsUint8ArrayOptions } from './formats/pickle.ts';
 import { Fingerprint } from './fingerprints/fingerprint.ts';
-import { getLogger, RDKitOperationError } from './logger.ts';
+import { runReported } from './logger.ts';
 
 /** Converts flat `[x0, y0, z0, x1, …]` coordinates to `[x, y, z]` tuples, as returned by `getCoords()` */
 const toCoords = (positions: number[]): [number, number, number][] => {
@@ -49,6 +52,28 @@ const toCoords = (positions: number[]): [number, number, number][] => {
     coords.push([positions[i], positions[i + 1], positions[i + 2]]);
   }
   return coords;
+};
+
+/**
+ * Converts a dense `number[]` atomMap to the `[templateAtomIdx, molAtomIdx]` pairs the WASM
+ * expects. Pairs are passed as is: the WASM validates them and logs the reason it rejects one.
+ * @returns The map to send, or an error message if a dense map does not cover every template
+ *   atom, which the WASM cannot tell from a partial pair map.
+ */
+const toAtomPairs = (
+  atomMap: RDKitAtomMap,
+  templateAtomCount: number,
+): [number, number][] | string => {
+  if (!atomMap.length || !atomMap.every((entry): entry is number => typeof entry === 'number')) {
+    return atomMap as [number, number][];
+  }
+  if (atomMap.length !== templateAtomCount) {
+    return (
+      `atomMap as a number[] must map all ${templateAtomCount} template atoms, got ${atomMap.length}; ` +
+      'use [templateAtomIdx, molAtomIdx] pairs for a partial map'
+    );
+  }
+  return atomMap.map((molAtom, templateAtom): [number, number] => [templateAtom, molAtom]);
 };
 
 export type MMPAFragmentation = {
@@ -229,8 +254,8 @@ export class Mol implements Disposable {
    *
    * @param options - Drawing options including dimensions and highlighting.
    *   When omitted, uses RDKit defaults (250×200).
-   *
-   * @throws If biasTo3D is invalid or requested without an existing 3D conformer.
+   * @returns The SVG, or null on failure (e.g. invalid options, or `biasTo3D` without a
+   *   3D conformer). Pass `{ throwOnError: true }` to throw a {@link RDKitOperationError} instead.
    *
    * @example
    * // Default SVG
@@ -240,48 +265,52 @@ export class Mol implements Disposable {
    * const svg = mol.getSVG({ width: 400, height: 300, addAtomIndices: true });
    *
    * // Bias a 2D drawing toward this molecule's existing 3D conformation
-   * const svg = mol.getSVG({ biasTo3D: true });
+   * const svg = mol.getSVG({ biasTo3D: true, throwOnError: true });
    *
    * // With atom highlighting
    * const svg = mol.getSVG({ atoms: [0, 1, 2], highlightColour: [1, 0, 0, 1] });
    */
-  getSVG(options?: Partial<RDKitGetSVGOptions>): string {
+  getSVG(): string | null;
+  getSVG(options: Partial<RDKitGetSVGOptions> & { throwOnError: true }): string;
+  getSVG(options?: Partial<RDKitGetSVGOptions>): string | null;
+  getSVG(options?: Partial<RDKitGetSVGOptions>): string | null {
     if (options && 'returnDrawCoords' in options) {
       throw new Error(
         'getSVG does not support returnDrawCoords option. Use getSVGWithDrawCoords instead.',
       );
     }
-
-    if (!options) return this.jsMol.get_svg();
-    return this.getSVGResult(options);
+    const { throwOnError = false, ...details } = options ?? {};
+    const hasDetails = Object.keys(details).length > 0;
+    return this.runReporting(
+      'getSVG',
+      throwOnError,
+      (mol) => (hasDetails ? mol.get_svg_with_highlights(JSON.stringify(details)) : mol.get_svg()),
+      (result) => result.startsWith('<'),
+    );
   }
 
   /**
    * Returns an SVG and its atom positions in drawing pixels, in input atom order.
    * Supports the same options as getSVG, including biasTo3D. Neither method
    * changes the molecule's original coordinates.
+   *
+   * @returns The SVG and draw coordinates, or null on failure.
+   *   Pass `{ throwOnError: true }` to throw a {@link RDKitOperationError} instead.
    */
-  getSVGWithDrawCoords(options?: Partial<RDKitGetSVGOptions>): {
-    svg: string;
-    drawCoords: [number, number][];
-  } {
-    const opts = { ...options, returnDrawCoords: true };
-    return JSON.parse(this.getSVGResult(opts));
-  }
-
-  private getSVGResult(
-    options: Partial<RDKitGetSVGOptions> & { returnDrawCoords?: boolean },
-  ): string {
-    const result = this.jsMol.get_svg_with_highlights(JSON.stringify(options));
-    // MinimalLib returns a diagnostic string for invalid drawing options.
-    if (
-      options.biasTo3D !== undefined &&
-      options.biasTo3D !== false &&
-      !result.startsWith(options.returnDrawCoords ? '{' : '<')
-    ) {
-      throw new Error(result);
-    }
-    return result;
+  getSVGWithDrawCoords(): RDKitSVGWithDrawCoords | null;
+  getSVGWithDrawCoords(
+    options: Partial<RDKitGetSVGOptions> & { throwOnError: true },
+  ): RDKitSVGWithDrawCoords;
+  getSVGWithDrawCoords(options?: Partial<RDKitGetSVGOptions>): RDKitSVGWithDrawCoords | null;
+  getSVGWithDrawCoords(options?: Partial<RDKitGetSVGOptions>): RDKitSVGWithDrawCoords | null {
+    const { throwOnError = false, ...details } = options ?? {};
+    const raw = this.runReporting(
+      'getSVGWithDrawCoords',
+      throwOnError,
+      (mol) => mol.get_svg_with_highlights(JSON.stringify({ ...details, returnDrawCoords: true })),
+      (result) => result.startsWith('{'),
+    );
+    return raw === null ? null : (JSON.parse(raw) as RDKitSVGWithDrawCoords);
   }
 
   // -- Substructure --
@@ -587,14 +616,31 @@ export class Mol implements Disposable {
     throwOnError: boolean,
     call: (mol: JSMol) => string,
   ): T | null {
+    const raw = this.runReporting(operation, throwOnError, call, (result) => result !== '');
+    return raw === null ? null : (JSON.parse(raw) as T);
+  }
+
+  /**
+   * Runs a WASM call that can fail and reports failures through the logger.
+   * @param succeeded - Tells a successful result from a failure. On failure, a non-empty
+   *   result is the error message; an empty one means the reason was logged to `rdApp.error`.
+   * @returns The raw result, or null on failure (or throws with `throwOnError`).
+   */
+  private runReporting(
+    operation: RDKitMolOperation,
+    throwOnError: boolean,
+    call: (mol: JSMol) => string,
+    succeeded: (result: string) => boolean,
+  ): string | null {
     const mol = this.jsMol;
-    const logger = getLogger(this.module);
-    logger?.reset(throwOnError);
-    const raw = call(mol);
-    if (raw) return JSON.parse(raw) as T;
-    if (logger) logger.handleError(mol.get_smiles(), operation);
-    else if (throwOnError) throw new RDKitOperationError(operation, mol.get_smiles(), '');
-    return null;
+    return runReported(
+      this.module,
+      operation,
+      throwOnError,
+      () => call(mol),
+      succeeded,
+      () => mol.get_smiles(),
+    );
   }
 
   /**
@@ -714,50 +760,47 @@ export class Mol implements Disposable {
   /**
    * Aligns molecule coordinates with a template molecule
    * @param template - Template molecule to align to
-   * @param options - Alignment options
+   * @param options - Alignment options. Pass `atomMap` to choose the atom correspondence
+   *   yourself, e.g. one of the symmetric matches from `getSubstructMatches(template)`.
+   * @returns The matched atoms and bonds, or null on failure (e.g. the template has no
+   *   coordinates, or no match is found without `acceptFailure`). With `acceptFailure: true`,
+   *   no match gives standard coordinates and an empty match, as `getSubstructMatch` does.
+   *   Pass `{ throwOnError: true }` to throw a {@link RDKitOperationError} instead of
+   *   returning null. With `referenceSmarts` or `allowRGroups`, `atoms` follows the SMARTS
+   *   order or omits pruned R-group atoms, so it is not indexed by template atom and cannot be
+   *   passed back as `atomMap`. An invalid `atomMap` (see {@link RDKitAtomMap}) is a failure
+   *   too, and the error message gives the reason.
    */
+  generateAlignedCoords(template: Mol): RDKitSubstructMatch | null;
   generateAlignedCoords(
     template: Mol,
-    options?: Partial<RDKitAlignedCoordsOptions>,
-  ): RDKitSubstructMatch {
-    if (options?.atomMap !== undefined) {
-      if (options.referenceSmarts !== undefined || options.allowRGroups !== undefined) {
-        throw new Error('atomMap cannot be combined with referenceSmarts or allowRGroups');
-      }
-      if (!Array.isArray(options.atomMap) || !options.atomMap.length) {
-        throw new RangeError('atomMap must contain at least one atom pair');
-      }
-      const templateAtoms = new Set<number>();
-      const matchedAtoms = new Set<number>();
-      const templateAtomCount = template.numAtoms;
-      const atomCount = this.numAtoms;
-      for (const pair of options.atomMap) {
-        if (
-          !Array.isArray(pair) ||
-          pair.length !== 2 ||
-          !Number.isInteger(pair[0]) ||
-          !Number.isInteger(pair[1]) ||
-          pair[0] < 0 ||
-          pair[0] >= templateAtomCount ||
-          pair[1] < 0 ||
-          pair[1] >= atomCount ||
-          templateAtoms.has(pair[0]) ||
-          matchedAtoms.has(pair[1])
-        ) {
-          throw new RangeError(
-            'atomMap requires unique, in-range template and molecule atom indices',
-          );
-        }
-        templateAtoms.add(pair[0]);
-        matchedAtoms.add(pair[1]);
-      }
-    }
-    const matchJson = this.jsMol.generate_aligned_coords(
-      template.jsMol,
-      JSON.stringify(options ?? {}),
+    options: Partial<RDKitGenerateAlignedCoordsOptions> & { throwOnError: true },
+  ): RDKitSubstructMatch;
+  generateAlignedCoords(
+    template: Mol,
+    options?: Partial<RDKitGenerateAlignedCoordsOptions>,
+  ): RDKitSubstructMatch | null;
+  generateAlignedCoords(
+    template: Mol,
+    options?: Partial<RDKitGenerateAlignedCoordsOptions>,
+  ): RDKitSubstructMatch | null {
+    const { atomMap, throwOnError = false, ...rest } = options ?? {};
+    const details: Partial<RDKitAlignedCoordsOptions> = rest;
+    const pairs = atomMap === undefined ? undefined : toAtomPairs(atomMap, template.numAtoms);
+    // A string is the error message for an incomplete dense map, reported like a WASM failure.
+    if (typeof pairs === 'object') details.atomMap = pairs;
+    const matchJson = this.runReporting(
+      'generateAlignedCoords',
+      throwOnError,
+      (mol) =>
+        typeof pairs === 'string'
+          ? pairs
+          : mol.generate_aligned_coords(template.jsMol, JSON.stringify(details)),
+      (result) => result.startsWith('{'),
     );
-    if (matchJson === '' || matchJson === '{}') {
-      return { atoms: [], bonds: [] }; // special case: no match returns '{}'!
+    if (matchJson === null) return null;
+    if (matchJson === '{}') {
+      return { atoms: [], bonds: [] }; // special case: acceptFailure without a match returns '{}'
     }
     return JSON.parse(matchJson);
   }
@@ -805,16 +848,31 @@ export class Mol implements Disposable {
 
   // -- Canvas drawing --
 
-  drawToCanvas(
-    canvas: HTMLCanvasElement,
-    options?: Partial<Omit<RDKitGetSVGOptions, 'biasTo3D'>>,
-  ): void {
-    const mol = this.jsMol;
-    if (options) {
-      mol.draw_to_canvas_with_highlights(canvas, JSON.stringify(options));
-    } else {
-      mol.draw_to_canvas(canvas, -1, -1);
+  /**
+   * Draws the molecule to an HTML5 canvas. Accepts the same options as `getSVG`,
+   * including `biasTo3D`.
+   * @param canvas - Target canvas element
+   * @param options - Drawing options
+   * @returns `true` once drawn, or `false` on failure (e.g. invalid options, or `biasTo3D`
+   *   without a 3D conformer), in which case nothing is drawn.
+   *   Pass `{ throwOnError: true }` to throw a {@link RDKitOperationError} instead.
+   */
+  drawToCanvas(canvas: HTMLCanvasElement, options?: Partial<RDKitGetSVGOptions>): boolean {
+    if (options && 'returnDrawCoords' in options) {
+      throw new Error('drawToCanvas does not support returnDrawCoords option.');
     }
+    const { throwOnError = false, ...details } = options ?? {};
+    if (!Object.keys(details).length) {
+      this.jsMol.draw_to_canvas(canvas, -1, -1);
+      return true;
+    }
+    const raw = this.runReporting(
+      'drawToCanvas',
+      throwOnError,
+      (mol) => mol.draw_to_canvas_with_highlights(canvas, JSON.stringify(details)),
+      (result) => result === '',
+    );
+    return raw !== null;
   }
 
   // -- Fragments --
